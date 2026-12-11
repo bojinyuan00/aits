@@ -2,3 +2,6 @@
 .env
 .env.*
 !.env.example
+
+# Python 运行时缓存
+__pycache__/

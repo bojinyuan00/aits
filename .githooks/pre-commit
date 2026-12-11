@@ -1,3 +1,11 @@
 #!/bin/sh
-# 提交前检查文档链接和文档地图，规则见 AGENTS.md。启用：git config core.hooksPath .githooks
-exec python3 "$(git rev-parse --show-toplevel)/scripts/check-docs.py"
+# 提交前检查暂存区快照中的文档链接和文档地图，规则见 AGENTS.md。启用：git config core.hooksPath .githooks
+set -e
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --prefix="$snapshot/"
+python3 "$snapshot/scripts/test_check_docs.py" >/dev/null 2>&1 || {
+	echo "文档检查脚本自身的测试未通过：python3 scripts/test_check_docs.py"
+	exit 1
+}
+python3 "$snapshot/scripts/check-docs.py" --root "$snapshot"

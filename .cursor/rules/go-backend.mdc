@@ -1,0 +1,41 @@
+---
+description: AITS 后端 Go 代码约定（摘要，正式来源 docs/architecture/backend.md）
+globs: backend/**/*.go
+alwaysApply: false
+---
+
+# AITS 后端 Go 约定
+
+正式来源是 `docs/architecture/backend.md`，与本文不一致时以它为准。业务行为以 `docs/features/<feature>/spec.md` 为准，实现前先读对应规格和 `docs/architecture/` 下的设计。
+
+## 结构与依赖
+
+- 入口只有 `cmd/aits`（→ `cli` → `app`）和 `cmd/fake-upstream`（→ `fakeupstream`），业务代码放在 `backend/internal/<包>/`。依赖方向按 backend.md 的“包的依赖方向”一表，不反向、不成环。
+- 只有 `httpserver` 引用 Gin，只有 `store` 引用 GORM，只有 `migrations` 引用 goose；`*gorm.DB` 不传出 `store`。
+- `relay` 只用标准库的 `http.ResponseWriter` 和 `*http.Request`，写出经 `httpserver` 的适配器，Flush 错误必须能报告（见“入口、请求标识与写出”）。
+- `sse`、`usage` 只依赖标准库（`sse` 可依赖 `usage`），不计时、不做 I/O、不写日志；`sse` 由 `relay` 逐段喂字节。
+- `fakeupstream` 不引用网关的任何包。
+- 构造函数显式传入依赖；不用包级可变状态，不在 `init()` 中初始化。接口只在有实际替换需求时由使用方定义。
+- 启动、就绪和两阶段停止由 `app` 负责，见“进程生命周期”；`store` 的终态写入报告已提交、确定未提交或结果不明，见“存储与流处理的接口”。
+
+## 编码
+
+- 需要调用方判断底层原因时用 `%w` 包装，内部驱动错误在包边界映射；用 `errors.Is`/`errors.As` 判断；对外错误只经 `apierror` 输出。
+- `ctx` 作为第一个参数，不存进结构体；谁创建 context 谁取消，谁启动 goroutine 谁回收；终态写入用 `context.WithoutCancel` 加写库预算；同一个时限只在一处设置。
+- 日志用 `log/slog` JSON，汇总日志只在 `relay` 收尾处写一条。禁止记录正文、完整请求头、访问 Key 明文、上游凭据、上游地址、配置内容和未经处理的上游错误对象。
+- 状态值、结束原因和错误码定义为常量，取值与 `docs/architecture/persistence.md` 和规格一致。
+- 领域命名跟 `GLOSSARY.md`：`AccessKey`、`GatewayRequest`、`UpstreamAttempt`、`Usage`、`UsageStatus`。
+- GORM：不用 `AutoMigrate`；可空列用指针；更新用 `Select` 或 `map`；终态写入用显式 SQL。
+- Gin：`gin.New()`，关闭 `RedirectTrailingSlash` 和 `RedirectFixedPath`，打开 `HandleMethodNotAllowed`；不用 `gin.Default()`、Gin 绑定和 Gin 自带的恢复中间件。
+- JSON：请求体不反序列化成结构体；`model`、`stream` 的重复在解码成 map 之前识别；用量整数不经过 `float64`。
+- 出站请求不用 `http.DefaultClient`，响应体一律关闭。时间用 UTC，耗时用单调时钟。
+
+## 注释与语言
+
+- 注释用中文，只写代码表达不了的约束，必要时链接规格章节；不写复述代码的注释。
+- 错误字符串和日志消息用英文，小写开头，不加句号。
+
+## 测试与检查
+
+- 只在规格确认的切入点写测试：黑盒验收（`acceptance/`）和 `sse` 包（外部测试包 `sse_test`，表格驱动，只经公开接口）。唯一例外是“终态写入提交结果不明”的决策纯函数的窄测试。其他包需要单独测试时先修订规格。
+- Go 改动用 `backend/` 的统一检查入口检查（格式、`go vet`、`golangci-lint`、`CGO_ENABLED=1 go test -race ./...`）。

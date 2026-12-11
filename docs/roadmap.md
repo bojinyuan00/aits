@@ -1,5 +1,7 @@
 # AITS 路线图
 
+> 本文是产品范围、阶段目标和里程碑验收要求的唯一正式来源。状态：V1 与 M01 的范围已确认，当前进度见[进度页](progress.md)。
+
 ## 产品方向
 
 AITS · AI Transit Station 是面向开发者的 Web AI 中转站。用户在 AITS 获得统一的 API Base URL 和自己的访问 Key，将它们配置到 WorkBuddy 等客户端、脚本或应用，即可通过同一个入口调用 AITS 已开放的模型。

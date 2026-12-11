@@ -1,5 +1,7 @@
 # AITS M01 设计稿独立评审报告
 
+> 本文是 Antigravity 对 M01 设计稿第一轮评审的报告存档，作为决策依据保留，不是正式来源。状态：已归档，正文保持原样。文中提到的验收草稿 `.scratch/request-relay/spec-notes.md` 已并入[正式规格](../../docs/features/request-relay/spec.md)并删除。
+
 ## 结论先行
 
 本轮评审对照 `AGENTS.md`、`docs/roadmap.md`、`docs/progress.md`、`GLOSSARY.md` 及两份 ADR，审阅了 `docs/architecture/runtime.md`、`docs/architecture/persistence.md`、`.scratch/request-relay/spec-notes.md` 与文档体系，并以 `openai==3.66.0`（PyPI 实测 wheel 源码）、Go `1.23.12` 标准库源码、Nginx 官方文档与 `ngx_http_upstream.c` 源码、Docker Compose `pkg/compose/restart.go`（本机 v5.4.0）以及 PostgreSQL 官方文档作为一手依据完成事实核对。
