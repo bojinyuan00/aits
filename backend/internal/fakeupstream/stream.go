@@ -14,11 +14,36 @@ func (s *records) state(id string, waiting, cancelled bool) {
 	s.runs[id] = info
 }
 
+func streamUsage(scenario string) []string {
+	const first = `{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":1}}`
+	switch scenario {
+	case "a2", "a3", "d11", "d13", "headers_first", "pressure":
+		return []string{`{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":0,"bad":-1},"completion_tokens_details":{"reasoning_tokens":2},"private":{"bad":1}}`}
+	case "a5", "a6", "partial", "bad_event":
+		return []string{}
+	case "a10_same":
+		return []string{first, first}
+	case "a10_increasing":
+		return []string{first, `{"prompt_tokens":6,"completion_tokens":4,"total_tokens":10,"completion_tokens_details":{"reasoning_tokens":0}}`}
+	case "a12":
+		return []string{first, `{"total_tokens":9}`}
+	case "a13":
+		return []string{first, `{}`, singleUsage("a11_all_bad")}
+	}
+	if value := singleUsage(scenario); value != "" {
+		return []string{value}
+	}
+	return nil
+}
+
 func (s *records) stream(w http.ResponseWriter, r *http.Request, id, scenario string) {
 	const base = `{"id":"fake-stream","model":"text","object":"chat.completion.chunk","created":1,`
-	const first = "data: " + base + `"choices":[{"index":0,"delta":{"role":"assistant","content":"你"},"finish_reason":null}],"usage":null}` + "\n\n"
-	const second = "data: " + base + `"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}],"usage":null}` + "\n\n"
-	const tokens = "data: " + base + `"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":0,"bad":-1},"completion_tokens_details":{"reasoning_tokens":2},"private":{"bad":1}}}` + "\n\n"
+	suffix := `,"usage":null}` + "\n\n"
+	if scenario == "a5" {
+		suffix = "}\n\n"
+	}
+	first := "data: " + base + `"choices":[{"index":0,"delta":{"role":"assistant","content":"你"},"finish_reason":null}]` + suffix
+	second := "data: " + base + `"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]` + suffix
 	const done = "data: [DONE]\n\n"
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("X-Request-Id", "synthetic-stream-id")
@@ -29,6 +54,12 @@ func (s *records) stream(w http.ResponseWriter, r *http.Request, id, scenario st
 	}
 	if scenario == "wrong_status" {
 		w.WriteHeader(201)
+		return
+	}
+	// 空切片表示已知的无用量场景，nil 表示场景名有误，必须在写出首帧前拒绝。
+	usages := streamUsage(scenario)
+	if usages == nil {
+		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if scenario == "headers_first" {
@@ -78,7 +109,15 @@ func (s *records) stream(w http.ResponseWriter, r *http.Request, id, scenario st
 		send("event: error\ndata: private-marker\n\n")
 		return
 	}
-	if !send(second) || !send(tokens) || !send(done) {
+	if !send(second) {
+		return
+	}
+	for _, value := range usages {
+		if !send("data: " + base + `"choices":[],"usage":` + value + "}\n\n") {
+			return
+		}
+	}
+	if !send(done) {
 		return
 	}
 	if scenario == "d11" {

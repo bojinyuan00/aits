@@ -282,7 +282,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 写库故障注入用的触发器、开关表和序列，以 SQL 文件放在 `acceptance/sql/`，不进迁移目录。安装、授权和复位的要求见规格的测试切入点。
 - 用例名带场景矩阵的编号，例如 `test_b9_...`，验收报告能直接对应到规格中的场景。
 
-任务 04 时的验收工程如下。后续用例按对应任务加入，`sql/` 留到任务 11 创建。
+任务 05 时的验收工程如下。后续用例按对应任务加入，`sql/` 留到任务 11 创建。
 
 ```text
 acceptance/
@@ -295,7 +295,8 @@ acceptance/
 │   ├── test_startup.py      隔离、迁移与就绪
 │   ├── test_nonstream.py    非流式转发、鉴权与查验命令
 │   ├── test_ingress.py      路由、请求校验与上传边界
-│   └── test_stream.py       SSE、错误帧和写出失败
+│   ├── test_stream.py       SSE、错误帧和写出失败
+│   └── test_usage.py        流式与非流式用量、有效份数和整数边界
 └── fixtures/fail.sql        G6 故意失败的迁移内容
 ```
 

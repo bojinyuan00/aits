@@ -58,7 +58,7 @@ V1 起，用户打开网页，再用登录会话查询用量
 | [12 重启和停止](../features/request-relay/issues/12-restart-and-shutdown.md) | `app`、`relay`、`store`、根目录 Compose | `app` 管进程，单个请求继续用 04 的收尾流程 |
 | [13 真实联调](../features/request-relay/issues/13-real-upstream-trial.md) | 任务内的实施与验证记录 | 获准后人工执行，真实凭据和调用不进入自动验收 |
 
-### 01–04 已有的验收入口
+### 01–05 已有的验收入口
 
 | 要核对的行为 | 用例 | 相关实现 |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ V1 起，用户打开网页，再用登录会话查询用量
 | A1、A7、B1–B3 和查验命令 | [test_nonstream.py](../../acceptance/tests/test_nonstream.py) | [共用验收辅助函数](../../acceptance/harness/relay.py)、[非流式处理](../../backend/internal/relay/nonstream.go) |
 | B4–B9、B13、B14 和提交前半关闭 | [test_ingress.py](../../acceptance/tests/test_ingress.py) | [Nginx 上传检查](../../deploy/nginx/upload.js)、[网关读体与校验](../../backend/internal/relay/request.go) |
 | A2、A3、D11、D13 和真实连接写出 | [test_stream.py](../../acceptance/tests/test_stream.py) | [流式处理](../../backend/internal/relay/stream.go)、[统一收尾](../../backend/internal/relay/finish.go)、[分帧单测](../../backend/internal/sse/decoder_test.go) |
+| A5、A6、A8–A13 的用量输入与查验 | [test_usage.py](../../acceptance/tests/test_usage.py) | [用量提取、写库与查验路径](#已有的用量处理路径) |
 
 ### 已有的用量处理路径
 

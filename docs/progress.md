@@ -4,9 +4,9 @@
 
 ## 当前阶段
 
-**截至 2026-12-13，M01 任务 01–04 已收尾，任务 05 尚未启动。** [转发规格](features/request-relay/spec.md)已确认，13 张任务已拆好。项目负责人已在 WorkBuddy 验证公司网关可用，AITS 已用假上游验证非流式与 SSE 基础链路，真实上游仍待联调。
+**截至 2026-12-13，M01 任务 01–05 已收尾，任务 06 尚未启动。** [转发规格](features/request-relay/spec.md)已确认，13 张任务已拆好。项目负责人已在 WorkBuddy 验证公司网关可用，AITS 已用假上游验证非流式、SSE 基础链路和用量提取，真实上游仍待联调。
 
-按项目负责人要求，本轮止于任务 04 和文档核对。任务的 `ready-for-agent` 仅表示可以领取，开工还需满足依赖并获得授权。
+本轮授权止于[任务 05](features/request-relay/issues/05-usage-cases.md)。项目负责人已确认[空明细的表示](#空明细的表示)，并明确将任务 06 留到新会话。`ready-for-agent` 仅表示任务可领取。
 
 | 阶段 | 验证结论与证据 |
 | --- | --- |
@@ -14,25 +14,28 @@
 | [02 非流式](features/request-relay/issues/02-non-stream-tracer.md#实施与验证) | 访问 Key 签发和撤销、非流式转发与查验通过，已补全局调用计数和日志脱敏断言 |
 | [03 入口拦截](features/request-relay/issues/03-ingress-rejections.md#实施与验证) | 路由、校验、上传大小和停顿响应通过。B13 由 njs 提前返回 408，与规格所写的触发条件有差异 |
 | [04 流式转发](features/request-relay/issues/04-stream-relay.md#实施与验证) | SSE、错误帧、断开与慢读写出检查通过。独立复查意见已处理，01–04 回归 72 个 pytest 用例全部通过 |
+| [05 用量提取](features/request-relay/issues/05-usage-cases.md#复查后验证) | A5、A6、A8–A13 复查后专项 50 项通过，覆盖普通 HTTP 和 SDK。01–05 回归 122 项全部通过 |
 
 以上记录以本机工作区和隔离验收环境为准。[规格](features/request-relay/spec.md)最近一次修订为 `863db58`。pytest 用例含参数化变体、环境检查和回归测试，不能据此认定规格 A–G 的 70 个场景已全部验收。
 
 ## 新会话交接
 
-1. **确认交接版本。** 从 `main` 接手。任务 01 的基线为 `04ca448`，后续修正和 02–04 的代码、验收用例及文档随本次交接一并纳入 Git。用 `git status -sb -uall` 核对工作区，用 `git log -1 --oneline -- backend/internal/relay/stream.go` 核对流式实现。新克隆的仓库按[协作规则](../AGENTS.md#文档与本地任务)启用提交钩子。G6 夹具已从 `00002_fail.sql` 改名为 `fail.sql`，版本号由[验收入口](../acceptance/harness/compose.py)在构建临时镜像时生成。
-2. **核对复查与回归。** 先看[任务 04 修正后回归](features/request-relay/issues/04-stream-relay.md#2026-12-13-修正后回归)。Neon High 复查的是修正前的实现，GPT 处理反馈并完成了修正后的回归。验收服务已下线，原验收卷保留。需要复跑时按[仓库说明](../README.md#在-mac-上启动隔离验收)使用隔离环境和假上游，无需真实凭据。
-3. **确认后续范围。** 如获准开始[任务 05](features/request-relay/issues/05-usage-cases.md)，先核对[规格 A 组](features/request-relay/spec.md#a-正常与用量)、[用量提取规则](architecture/persistence.md#用量提取规则)和[已有实现](architecture/layout.md#已有的用量处理路径)。02 已验收非流式缺失用量 A7，04 已包含分帧和用量边界单测。05 的 A5、A6、A8–A13 仍待黑盒验收。保活注释 A4 归[任务 07](features/request-relay/issues/07-timeouts.md)。
+1. **确认交接版本。** 从 `main` 接手。任务 01 的基线为 `04ca448`，02–04 和前期修正见 `2044295`。用 `git status -sb -uall` 核对工作区，用 `git log -1 --oneline -- acceptance/tests/test_usage.py` 核对 05 的验收用例是否已提交。新克隆的仓库按[协作规则](../AGENTS.md#文档与本地任务)启用提交钩子。G6 的 `fail.sql` 由[验收入口](../acceptance/harness/compose.py)在构建临时镜像时加上版本号。
+2. **核对复查与回归。** 先看[任务 05 实施与验证](features/request-relay/issues/05-usage-cases.md#实施与验证)和[已有用量路径](architecture/layout.md#已有的用量处理路径)。非流式缺失用量 A7 由 02 覆盖，分帧边界和写出见[任务 04 修正后回归](features/request-relay/issues/04-stream-relay.md#2026-12-13-修正后回归)。验收服务已下线，保留原验收卷。按[仓库说明](../README.md#在-mac-上启动隔离验收)使用隔离环境和假上游串行复跑，无需真实凭据。
+3. **确认后续范围。** [任务 06](features/request-relay/issues/06-upstream-http-errors.md) 依赖的 04 已完成，状态为 `ready-for-agent`。等项目负责人在新会话明确授权后再开工。届时先核对[规格 C 组](features/request-relay/spec.md#c-上游-http-错误)、[转发链路](architecture/relay.md)和[任务依赖与代码位置](architecture/layout.md#按任务找代码)。保活注释 A4 归[任务 07](features/request-relay/issues/07-timeouts.md)。
 4. **沿用阶段复查流程。** 按项目负责人最近的安排，阶段完成后用 Orca 的 `orchestration` 技能调用 Antigravity Gemini 4 Neon High 独立只读复查。GPT 逐项核对反馈，在对应任务中记录处理结果、复测证据和未验证项，再更新本页。
 
 ## 下一步
 
-1. 本轮暂停后续开发。新会话按项目负责人指令恢复。保留 [B13 上传超时的触发条件差异](#m01-待拍板)和 [Cursor 自动加载](features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)的待验证记录。
-2. 后续恢复时先核对[任务依赖与代码位置](architecture/layout.md#按任务找代码)。05–09、11、12 均依赖 04，10 依赖 06 和 07。多项任务共用转发、假上游和验收代码，排期时需协调修改范围。
+1. 按[新会话交接](#新会话交接)等待任务 06 的开工指令。[B13 触发条件](#m01-待拍板)仍待确认，[Cursor 自动加载](features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)仍待验证。
+2. 06–09、11、12 均依赖 04，10 依赖 06 和 07。多项任务共用转发、假上游和验收代码，排期时需协调修改范围。
 3. 01 至 12 完成且获得私有联调授权后，由人工执行 [13 真实上游联调](features/request-relay/issues/13-real-upstream-trial.md)。
 
 ## 评审与修订记录
 
-- **截至 2026-12-13 的阶段复查**　01 由 Antigravity Claude Opus 5.5 High 复查，02–04 由 Antigravity Gemini 4 Neon High 复查。各次均未提出阻断项。04 通过 Orca 收到三项中等、三项低优先级意见，GPT 修正后重新执行本机验收。见[逐项处理](features/request-relay/issues/04-stream-relay.md#2026-12-13-独立复查与修正)及[回归证据](features/request-relay/issues/04-stream-relay.md#2026-12-13-修正后回归)。
+- **2026-12-13 任务 05**　Antigravity Gemini 4 Neon High 经 Orca 独立只读复查，无阻断项。GPT 已处理 SDK 覆盖、未知场景、用量边界和失败诊断四项建议。见[逐项处理](features/request-relay/issues/05-usage-cases.md#独立复查与处理)及[复测证据](features/request-relay/issues/05-usage-cases.md#复查后验证)。
+
+- **2026-12-13 任务 01–04**　01 由 Antigravity Claude Opus 5.5 High 复查，02–04 由 Antigravity Gemini 4 Neon High 复查。各次均未提出阻断项。04 通过 Orca 收到三项中等、三项低优先级意见，GPT 修正后重新执行本机验收。见[逐项处理](features/request-relay/issues/04-stream-relay.md#2026-12-13-独立复查与修正)及[回归证据](features/request-relay/issues/04-stream-relay.md#2026-12-13-修正后回归)。
 
 - **范围和选型**　Cursor（Claude Opus 5.5 High）和 Antigravity（Gemini 4 Neon XHigh）的独立规划评审均已回传。[V1 和 M01 的范围](roadmap.md)已确认，技术选型见 [AGENTS.md](../AGENTS.md#技术约定)。
 - **2026-12-11 设计**　依据 [Antigravity 评审](../.scratch/reviews/antigravity-m01-design-review.md)、[GPT 第二轮评审](../.scratch/reviews/gpt-m01-design-review-r2.md)和[复核](../.scratch/reviews/gpt-m01-design-recheck.md)，修订了[运行环境](architecture/runtime.md)、[持久化](architecture/persistence.md)和[转发链路](architecture/relay.md)，同时修复文档检查脚本的两处识别误差。
@@ -84,9 +87,13 @@
 - [签发访问 Key](architecture/backend.md#签发访问-key) 时，允许 `app` 直接依赖 `accesskey`。
 - [撤销访问 Key](architecture/runtime.md#本地测试访问-key) 时，使用签发命令返回的唯一记录 ID。前缀只用于展示。
 
+### 空明细的表示
+
+2026-12-13，项目负责人确认沿用[用量提取规则](architecture/persistence.md#用量提取规则)中的空明细处理。这样即使用量没有可保存的明细，仍能区分上游是否报告了有效的 Token 数。现有行为的验证见[任务 02 的过滤用例](features/request-relay/issues/02-non-stream-tracer.md#实施与验证)和[任务 05 的复测](features/request-relay/issues/05-usage-cases.md#复查后验证)。
+
 ## M01 待拍板
 
-- **实测后定值**　04 的首段送达和终态可查在当前环境满足初值。正式时限、取消传播时限以及非流式响应体、流式单行和单个事件的大小上限仍待确定，见[规格未定事项](features/request-relay/spec.md#未定事项)。
+- **实测后定值**　[任务 05 复测](features/request-relay/issues/05-usage-cases.md#复查后验证)中，首段送达和终态可查均满足初值。正式时限、取消传播时限以及非流式响应体、流式单行和单个事件的大小上限仍待确定，见[规格未定事项](features/request-relay/spec.md#未定事项)。
 - **规格与实测差异**　[规格 B13](features/request-relay/spec.md#b-转发前拦截与数据库)写的是超过原生 `client_body_timeout`。[当前实现](architecture/runtime.md#nginx-代理)在它到期前主动返回 JSON。是否调整规格中的触发条件待项目负责人确认。
 - **待验证**　04 已观察到 Write 失败和超时，未单独触发 Flush 失败。09 验证断开能否及时传到上游，11 测量持锁查验所需时间，12 核对排空到期后的连接和用量，13 核对真实上游报告用量的方式。
 

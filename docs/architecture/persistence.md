@@ -63,7 +63,7 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 | `started_at`、`response_header_at`、`first_event_at`、`finished_at` | `TIMESTAMPTZ`，除 `started_at` 外可空 | `started_at` 是记录创建时间。`response_header_at` 在收到上游响应头后记录。`first_event_at` 在准备写出首个正常数据事件时记录，排除独立注释和 `[DONE]`，不表示客户端已收到首段 |
 | `usage_status` | `TEXT NOT NULL` | 见状态枚举 |
 | `prompt_tokens`、`completion_tokens`、`total_tokens` | `BIGINT NULL`，`CHECK (>= 0)` | 上游报告的数值。`NULL` 表示未报告，`0` 表示上游报告为 0 |
-| `usage_detail` | `JSONB NULL` | 最后一份有效用量中允许保存的数值细项，规则见用量提取规则 |
+| `usage_detail` | `JSONB NULL` | 最后一份有效用量中允许保存的数值细项，过滤与空明细处理见[用量提取规则](#用量提取规则) |
 | `usage_chunk_count` | `INTEGER NOT NULL DEFAULT 0`，`CHECK (>= 0)` | 收到的有效用量份数，用于核对重复分片。计数到上限后不再增加 |
 
 **【已确认】** 跨字段的检查约束：`usage_status = 'pending'` 当且仅当 `outcome = 'in_progress'`；`usage_status = 'missing'` 时三项 Token 都为空、`usage_detail` 为空、`usage_chunk_count = 0`；`outcome` 为终态时 `finished_at` 不为空。
@@ -131,12 +131,12 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 - **取最后一份有效用量。** 每份有效用量都让 `usage_chunk_count` 加一。最终取值整体采用最后一份有效用量：其中缺失的项写 `NULL`，不从更早的分片补，也不自行相加推算。后到的无效对象不覆盖已有的有效值。
 - **用量状态。** 只要收到过至少一份有效用量，终态就记 `upstream_reported`，不论请求成功、失败还是被取消；否则记 `missing`。
 - **用量明细。** [A1](../features/request-relay/spec.md#a-正常与用量) 的白名单限定两个父对象，分别是 `prompt_tokens_details` 和 `completion_tokens_details`。只保留最后一份有效用量中这两个对象的直接子项，值必须是非负整数。保留原有层级和真实的 `0`，丢弃其他父对象、嵌套对象、数组和非整数值。保存后的对象超过 16 KiB 时置空并记警告日志。
-- **【建议】** 过滤后省略没有有效子项的父对象。两个父对象都没有可保留的项时，`usage_detail` 写 `NULL`，查验输出 `null`。三项 Token 数和用量状态仍按上面的规则独立判断。
+- **【已确认】空明细。** 过滤后省略没有有效子项的父对象。两个父对象都没有可保留的项时，`usage_detail` 写入 SQL `NULL`，[查验命令](#查验输出)保留该字段并输出 JSON `null`。明细为空不影响三项 Token 数、`usage_status` 和 `usage_chunk_count` 的判定。见[项目负责人 2026-12-13 的确认记录](../progress.md#空明细的表示)。
 - **【待验证】** 公司网关的流式用量是只发一次、累计上报还是分次上报，需要联调确认。取最后一份适用于只发一次和累计上报；如果实际是分次的增量，再按上游能力调整统计方式。
 
 ## 写入时机
 
-**截至 04。** [store](../../backend/internal/store/requests.go)已经实现拒绝记录、双表预写、一次终态事务和单条 SQL 快照查验。终态先更新尝试，再更新请求，任一步未命中恰好一行都回滚。[收尾入口](../../backend/internal/relay/finish.go)给这次事务独立预算，失败记 ERROR。下文第 4 条的重试、提交结果不明时的读回和故障验收属于[任务 11](../features/request-relay/issues/11-db-faults-and-final-write.md)，第 7 条的排空超时处理属于[任务 12](../features/request-relay/issues/12-restart-and-shutdown.md)。
+**截至任务 05。** [store](../../backend/internal/store/requests.go)已经实现拒绝记录、双表预写、一次终态事务和单条 SQL 快照查验。终态先更新尝试，再更新请求，任一步未命中恰好一行都回滚。[收尾入口](../../backend/internal/relay/finish.go)给这次事务独立预算，失败记 ERROR。下文第 4 条的重试、提交结果不明时的读回和故障验收属于[任务 11](../features/request-relay/issues/11-db-faults-and-final-write.md)，第 7 条的排空超时处理属于[任务 12](../features/request-relay/issues/12-restart-and-shutdown.md)。
 
 [启动清扫](../../backend/internal/store/store.go)在同一条 SQL 中比较清扫的请求数、尝试数与更新前全部在途尝试数。数量不一致时回滚并拒绝启动，包括请求已结束而尝试仍在处理的情形。
 

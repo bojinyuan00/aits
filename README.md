@@ -16,7 +16,7 @@ uv run --project acceptance --locked python acceptance/harness/compose.py up
 
 就绪后输出 `up 通过`。入口探测会产生一条带请求标识的 404 拦截记录，详见[验收环境](docs/architecture/runtime.md#验收环境)。
 
-运行已有的全套黑盒用例，覆盖启动、迁移失败恢复、Key 管理、非流式转发、入口校验、上传边界和 SSE。测试会重启验收服务，请串行运行。
+运行已有的全套黑盒用例，覆盖启动、迁移失败恢复、Key 管理、非流式转发、入口校验、上传边界、SSE 和用量提取。测试会重启验收服务，请串行运行。
 
 ```sh
 uv run --project acceptance --locked pytest -q acceptance
@@ -25,6 +25,8 @@ uv run --project acceptance --locked pytest -q acceptance
 只看一次 SDK 调用和用量查验，可在仓库根目录运行 `uv run --project acceptance --locked pytest -q acceptance/tests/test_nonstream.py -k a1_sdk`。用例会签发临时 Key，经 Nginx 将 `aits-text` 转给假上游，核对返回的 `text`、请求标识和用量，结束后撤销 Key。
 
 验证流式分片、首段延迟、错误帧和写出失败时，运行 `uv run --project acceptance --locked pytest -qs acceptance/tests/test_stream.py`。压力用例会让客户端暂停读取，使用有总量上限的合成数据。真实上游联调尚未执行。
+
+核对缺失、零值、坏值和重复用量时，运行 `uv run --project acceptance --locked pytest -q acceptance/tests/test_usage.py`。用例逐项比对客户端收到的用量和 `aits request show` 的结果。非流式缺失用量 A7 仍在 `test_nonstream.py`。
 
 测试结束后可用 `uv run --project acceptance --locked python acceptance/harness/compose.py down` 下线，保留验收卷。端口、数据卷和故障场景见[验收环境](docs/architecture/runtime.md#验收环境)。
 

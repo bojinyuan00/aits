@@ -79,9 +79,41 @@ func (s *records) respond(w http.ResponseWriter, r *http.Request) {
 	case "a1_empty":
 		extra = `,"usage":{"prompt_tokens":9007199254740993,"completion_tokens":null,"total_tokens":0,"prompt_tokens_details":{"bad":false}}`
 	case "a7":
+	case "a6_nonstream":
+		extra = `,"usage":null`
 	default:
-		w.WriteHeader(400)
-		return
+		value := singleUsage(command.Scenario)
+		if value == "" {
+			w.WriteHeader(400)
+			return
+		}
+		extra = `,"usage":` + value
 	}
 	_, _ = w.Write([]byte(base + extra + "}"))
+}
+
+// 用原始 JSON 保留指数、小数和越界整数，两种响应共用相同的输入。
+func singleUsage(scenario string) string {
+	const prefix = `{"prompt_tokens":9007199254740993,"total_tokens":9223372036854775807,"completion_tokens":`
+	switch scenario {
+	case "a8":
+		return `{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7}`
+	case "a9":
+		return `{"prompt_tokens":7}`
+	case "a11_negative":
+		return prefix + `-1}`
+	case "a11_string":
+		return prefix + `"2"}`
+	case "a11_fraction":
+		return prefix + `1.5}`
+	case "a11_exponent":
+		return prefix + `1e2}`
+	case "a11_overflow":
+		return prefix + `9223372036854775808}`
+	case "a11_null":
+		return prefix + `null}`
+	case "a11_all_bad":
+		return `{"prompt_tokens":-1,"completion_tokens":"2","total_tokens":1.5,"prompt_tokens_details":{"cached_tokens":99}}`
+	}
+	return ""
 }
