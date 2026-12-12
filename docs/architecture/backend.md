@@ -1,26 +1,12 @@
 # 后端代码结构与工程约定
 
-> 状态：2026-12-11 项目负责人确认，经 GPT 评审和复核后定稿，尚未实施。评审依据见[评审报告](../../.scratch/reviews/gpt-backend-conventions-review.md)和[复核报告](../../.scratch/reviews/gpt-backend-conventions-recheck.md)。本文规定仓库的顶层布局，以及 `backend/` 的目录、包之间的依赖方向、关键接口的所有者和编码约定，适用于 M01 起的全部后端代码，后续里程碑在原文上修订。前后端分离的决定见 [ADR-0004](../adr/0004-frontend-backend-separation.md)。业务行为以 [request-relay 规格](../features/request-relay/spec.md)为准，转发、持久化和运行环境的实现设计分别见[转发链路](relay.md)、[PostgreSQL 持久化](persistence.md)和[运行环境](runtime.md)，本文只写代码如何组织，不复述那里的规则。状态标注约定见 [AGENTS.md](../../AGENTS.md)。
+> 本文规定 `backend/` 的包、依赖方向、关键接口和编码约定。项目负责人于 2026-12-11 确认 M01 工程约定，2026-12-12 确认[签发访问 Key 的依赖](../progress.md#访问-key-管理命令)。尚未实施。标为【建议】的条目尚未生效。原方案见[评审](../../.scratch/reviews/gpt-backend-conventions-review.md)和[复核](../../.scratch/reviews/gpt-backend-conventions-recheck.md)。
 
 ## 仓库布局
 
-**【已确认】** 按 [ADR-0004](../adr/0004-frontend-backend-separation.md)，前后端和验收各占一个顶层目录，Compose 文件留在根目录，便于从仓库根目录启动整套环境：
+从[仓库布局](layout.md#仓库布局)看各工程的位置，或[按任务找代码](layout.md#按任务找代码)。开发时先核对 [request-relay 规格](../features/request-relay/spec.md)，按需查[转发链路](relay.md)、[持久化](persistence.md)和[运行环境](runtime.md)。
 
-```text
-aits/
-├── compose.yaml               常规环境
-├── compose.acceptance.yaml    验收环境的覆盖文件
-├── compose.acceptance.env     验收用的合成环境文件，入库
-├── .env.example               常规环境的变量清单，不含真实值
-├── backend/                   Go 网关，独立的 Go 模块
-├── acceptance/                黑盒验收
-├── deploy/nginx/              Nginx 配置
-├── frontend/                  V1 开工时创建，M01 不建占位
-├── docs/
-└── scripts/                   仓库维护脚本，例如文档检查
-```
-
-验收环境的组成和这几份 Compose 文件的用法见[运行环境的验收环境](runtime.md#验收环境)。
+第一次参与后端任务，先看[后端目录](#后端目录)和[依赖表](#包的依赖方向)。交付前看[检查入口](#检查入口与工具版本)和[测试范围](#测试)。
 
 ## 后端目录
 
@@ -66,18 +52,39 @@ backend/
 | 配置 | `config` |
 | 假上游 | `fakeupstream`，入口在 `cmd/fake-upstream` |
 
-V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` 中注册到 `/api/` 路由组。
+V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` 中注册到 `/api/` 路由组。页面与 Go 包如何配合见[控制台分工建议](frontend.md#从页面到后端)。
+
+### 包内怎样分文件
+
+**【建议】** 保留上述包，先在包内按职责分文件。例如排查“流中断后用量没记上”，可以依次检查 `sse` 有没有通过 `usage` 识别出有效用量、`relay` 收尾时有没有带上它、`store` 的事务有没有提交。这三个位置对应三个独立的问题，额外套用一组通用分层目录对这次排查帮助有限。
+
+| 包 | 文件名示例 | 分工 |
+| --- | --- | --- |
+| `app` | `serve.go`、`health.go`、`shutdown.go` | 启动和装配、判断是否就绪、停止并回收资源。`httpserver` 只负责把就绪结果转为 HTTP 响应 |
+| `httpserver` | `router.go`、`writer.go`、`recovery.go` | Gin 路由和入口、报告写出错误、意外故障恢复 |
+| `relay` | `handler.go`、`request.go`、`nonstream.go`、`stream.go`、`finish.go` | 主流程、校验与改写、两种响应、统一收尾。超时、断流和取消复用同一个收尾入口 |
+| `store` | `keys.go`、`requests.go`、`finalize.go`、`snapshot.go` | 访问 Key 读写、请求预写、终态事务、一致快照。一次操作跨两张表时，事务仍完整留在一个操作内 |
+| `fakeupstream` | `control.go`、`scenarios.go` | 测试控制与观察、按场景构造响应，独立于生产转发逻辑 |
+
+**【建议】** 文件名是定位示例。代码量小时可合并。只有一组逻辑有清晰的输入输出、能独立修改，且拆开后能减少调用方需要了解的细节时，才考虑新建包。新包要写清允许的依赖和现有测试如何覆盖它。
+
+**【建议】** [任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md) 可以先沿两条路径组织文件，等 02 再接入 `relay`，04 再创建 `sse`。这样 01 不需要伪造模型响应来让网关就绪。
+
+| 入口 | 先接通什么 | 保持依赖单向的做法 |
+| --- | --- | --- |
+| `aits migrate up` | `cli → app → migrations` | `app` 把数据库连接信息交给迁移入口，由它管理本次迁移的连接。`migrations` 无需导入 `store` |
+| `aits serve` | `app` 组织数据库检查、启动清扫和监听 | `app` 调用 `migrations` 核对版本、调用 `store` 清扫，再把就绪检查函数传给 `httpserver`。路由无需反向导入 `app` |
 
 ## 包的依赖方向
 
-**【已确认】** 依赖只能沿下表的方向，不允许反向或成环：
+**【已确认】** 左列可以直接导入右列的项目内包，不能反向导入或形成环。这里列的是允许范围，每个子命令只初始化自己需要的依赖。
 
 | 包 | 可以依赖 |
 | --- | --- |
 | `cmd/aits` | `cli` |
 | `cmd/fake-upstream` | `fakeupstream` |
 | `cli` | `app`、`config` |
-| `app` | `config`、`httpserver`、`relay`、`upstream`、`store`、`migrations` |
+| `app` | `config`、`httpserver`、`relay`、`upstream`、`accesskey`、`store`、`migrations` |
 | `httpserver` | `relay`、`requestid`、`apierror` |
 | `relay` | `upstream`、`sse`、`usage`、`store`、`accesskey`、`requestid`、`apierror`、`config` |
 | `sse` | `usage` |
@@ -92,6 +99,19 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 接口由使用方定义，只在有实际的替换需求时引入，例如规格允许的窄测试。不为每个包预先造接口。
 - 本仓库的代码不使用包级可变状态，不在 `init()` 中做注册或初始化。
 
+### 签发访问 Key
+
+**【已确认】** 按[项目负责人 2026-12-12 的决定](../progress.md#访问-key-管理命令)，`aits key create` 由 `app` 直接调用 `accesskey` 生成访问 Key，再调用 `store` 保存记录。签发与鉴权共用格式和摘要算法。签发无需经过 `relay`，`accesskey` 不访问数据库。
+
+```text
+签发  cli → app ────→ accesskey   生成明文、前缀和摘要
+                └──→ store       保存前缀和摘要，返回记录 ID
+鉴权  httpserver → relay ──→ accesskey   解析并计算摘要
+                       └──→ store       查询是否有效
+```
+
+撤销时怎样定位同一把 Key，见[本地测试访问 Key](runtime.md#本地测试访问-key)。
+
 ## 入口、请求标识与写出
 
 **【已确认】** 这一节落实[转发链路的处理顺序](relay.md#处理顺序)和[超时与期限](relay.md#超时与期限)中与 Gin 有关的部分。
@@ -105,7 +125,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
   - 适配器实现 `Unwrap`，读写期限经解包链设置到底层连接。中间的任何包装都不能只实现 `Flush` 而截断解包链。
   - “与实际一致”指 Gin 的逻辑提交状态、状态码与 `relay` 走过的路径一致，不表示对端已经收到字节。底层写出失败单独记录，此时响应仍视为已提交，不再改写成别的响应。
 
-  不能只凭 `Write` 不报错就认定写出成功，数据可能在 Flush 时才失败。实际效果【待验证】，由流式转发的任务用锁定的 Gin 版本在真实连接上验证：正常 200；客户端提前断开时写出错误不为 `nil`，且只收尾一次；慢速客户端稳定触发写出期限，而不是只等套接字缓冲区写满。
+  不能只凭 `Write` 不报错就认定写出成功，数据可能在 Flush 时才失败。**【待验证】** [任务 04](../features/request-relay/issues/04-stream-relay.md) 用锁定的 Gin 版本在真实连接上分别验证正常写出、写出中断开、慢客户端触发写出期限。缓冲区写满能造成阻塞，是否超时看本次写出或 Flush 返回的错误。
 - **意外 panic。** `httpserver` 的恢复入口与 `relay` 的收尾共用同一个“只收尾一次”的状态。`relay` 已经接管收尾的请求，恢复入口不再处理。其余情况按响应是否已提交分流：未提交时按规格的网关内部错误返回 500，结果值为 `internal_error`；已提交时交回 `relay` 的收尾，由它决定是否还能写错误帧并写入终态。恢复时的日志走与普通日志相同的脱敏规则，不转储请求。`relay` 自己启动的 goroutine 由它自己恢复，把错误交回请求的处理流程。
 
 ## 进程生命周期
@@ -120,7 +140,11 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
   2. **取消剩余请求。** `Shutdown` 的期限到期只结束它自己的等待，不会取消仍在运行的处理器，所以要以“网关停止”为原因取消请求父 context，结束原因记为 `gateway_interrupted`。再单独等待这些处理器结束，等待上限覆盖最坏情况下的错误帧写出、终态写库预算和收尾。这期间数据库连接池和日志保持可用。
   3. **关闭资源。** 处理器全部结束，或等待上限用尽后强制关闭剩余连接，再关闭上游客户端的空闲连接和数据库连接池，进程退出。
 
-  Compose 的 `stop_grace_period` 要大于两个阶段的上限之和，见[运行环境的数据卷与重启验收](runtime.md#数据卷与重启验收)。第一张任务实现启动、就绪和基本的停止，带原因的排空由重启与停止的任务实现。
+  Compose 要为两个阶段留足时间，取值见[运行环境的数据卷与重启验收](runtime.md#数据卷与重启验收)。第一张任务实现启动、就绪和基本的停止，带原因的排空由重启与停止的任务实现。
+
+**【已确认】** 若最先确定的原因是排空到期，按[规格的网关停止分支](../features/request-relay/spec.md#结束原因与终态)关闭连接。`relay` 保留已收到的有效用量，在预算内写入终态，不能补发 `[DONE]`，也不能把停机记成客户端取消。上游断流等其他原因仍按[流式响应](relay.md#流式响应)处理。
+
+**【建议】** 仅在这个停机分支，由 HTTP 层在处理器正常返回前中止对应的 HTTP/1.1 连接。可由 `app` 通过 [`Server.ConnContext`](https://pkg.go.dev/net/http#Server) 为该连接提供一次性关闭操作，`httpserver` 收到收尾完成的信号后执行。避免请求处理链主动 `panic`，也避免提前关闭其他仍在收尾的连接。直接返回有让 [Go 的 `finishRequest`](https://go.dev/src/net/http/server.go) 补出成功状态或正常结束块的风险。**【待验证】** 经 Nginx 后客户端实际看到的结果由 [G4](../features/request-relay/issues/12-restart-and-shutdown.md) 核对。
 
 ## 存储与流处理的接口
 
@@ -247,15 +271,28 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 写库故障注入用的触发器、开关表和序列，以 SQL 文件放在 `acceptance/sql/`，不进迁移目录。安装、授权和复位的要求见规格的测试切入点。
 - 用例名带场景矩阵的编号，例如 `test_b9_...`，验收报告能直接对应到规格中的场景。
 
+**【建议】** 让验收用例、环境操作和测试数据各有固定位置。下图仅展示组织方式，按对应任务逐步加入。
+
+```text
+acceptance/
+├── pyproject.toml / uv.lock / .python-version
+├── harness/
+│   ├── compose.py           测试和命令行共用的 Compose 包装入口
+│   └── upstream.py          给假上游发送场景指令、查询观察结果
+├── tests/
+│   ├── conftest.py          共用环境准备与复位
+│   ├── test_usage.py        例如 A8 的真实零值
+│   └── test_shutdown.py     例如 G4 的排空超时
+├── fixtures/                合成输入与特殊场景材料，例如 G6 的失败迁移
+└── sql/                     只装入验收库的故障触发器及复位脚本
+```
+
+**【建议】** [G6](../features/request-relay/spec.md#g-重启与中断) 要验证故意失败的迁移。正式迁移嵌入网关二进制，建议由验收入口把 `backend/` 的构建所需文件复制到临时目录，只在副本中加入一份未用过编号的失败迁移，用独立标签构建验收镜像。验收结束后恢复正常镜像并复位验收环境。这样不会把故障带进常规镜像，也不用在网关内增加测试开关。
+
 ## 前端
 
-**【已确认】** V1 开工时创建 `frontend/`，技术栈另写 ADR 决定，本节届时补充。现在确定的原则：
-
-- 前端只通过 `/api/` 的 JSON 接口与后端交互，不直接访问数据库或模型 API 的内部状态。
-- 鉴权、额度和用量等业务规则只在后端实现，前端的校验只用于改善交互。
-- 前端与 API 同源，即协议、主机和端口都相同。本地开发如果使用独立的开发服务器，通过同源代理访问 API。
-- 前端的发布方式见 [ADR-0004](../adr/0004-frontend-backend-separation.md)。
+**【已确认】** V1 开工时创建 `frontend/`，技术栈另写 ADR 决定。已确认的分离方式见 [ADR-0004](../adr/0004-frontend-backend-separation.md)。前端目录、接口协作和分工示例见[前端设计](frontend.md)。
 
 ## Agent 规则
 
-**【已确认】** [`.cursor/rules/go-backend.mdc`](../../.cursor/rules/go-backend.mdc) 在编辑 `backend/` 下的 Go 文件时自动加载，内容是本文要点的摘要。两者不一致时以本文为准，修改本文时同步更新这份规则。规则能否按预期加载【待验证】，在第一张任务中用匹配和不匹配的文件各检查一次。
+**【已确认】** [`.cursor/rules/go-backend.mdc`](../../.cursor/rules/go-backend.mdc) 是本文要点的摘要，匹配 `backend/**/*.go`。两者不一致时以本文为准，修改本文时同步更新这份规则。规则能否按预期加载【待验证】，在第一张任务中用匹配和不匹配的文件各检查一次。

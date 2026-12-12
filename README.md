@@ -1,11 +1,18 @@
-# aits
-AI transit station
+# AITS · AI Transit Station
 
-AITS 是面向开发者的 Web AI 中转站。本页是仓库首页，只提供项目简介和文档入口。当前处于 M01 设计阶段，尚无可运行的代码，进展见[当前进度](docs/progress.md)。
+AITS 是面向开发者的 Web AI 中转站。开发者把统一的地址和自己的访问 Key 填进客户端或脚本，就能调用已开放的模型。AITS 负责转发，记录每次请求的结果和用量。
+
+第一阶段（M01）先在 Mac 上验证转发、流式响应和重启后查验。V1 再提供注册、登录、访问 Key 管理和网页查询。实施状态见[当前进度](docs/progress.md)。
+
+## 从哪里开始
+
+- 想看前后端怎么配合，先看[两条访问路径](docs/architecture/layout.md#一次调用和一次网页查询)。
+- 想知道一张任务要改哪些文件，查[任务与代码对照表](docs/architecture/layout.md#按任务找代码)。
+- 想看具体目录，读[后端工程约定](docs/architecture/backend.md#后端目录)或 [V1 前端设计建议](docs/architecture/frontend.md#按功能组织页面)。
 
 ## 文档入口
 
-全部文档的目录层级和作用见[文档地图](docs/README.md)。常用入口：
+全部文档的目录层级和作用见[文档地图](docs/README.md)。
 
 | 文档 | 内容 |
 | --- | --- |

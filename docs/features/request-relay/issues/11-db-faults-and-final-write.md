@@ -17,3 +17,6 @@
 ## 实施与验证
 
 ## Comments
+
+- 2026-12-12 G7 计时。先预热并实测包含 `docker compose exec` 在内的一次完整查验。为第一次回滚、重试、等待锁、查验、释放锁和最终提交预留时间。按[验收约定](../spec.md#验收约定)记录基线和实际配置，不能直接把建议的 500 毫秒当作本机实测值。任何调整都要复核 Nginx 读超时和终态可查时限，不能靠放宽成功标准通过。
+- G7 用独立的验收连接持锁，触发器在更新事务内用 [`pg_advisory_xact_lock`](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS) 等待同一个锁。验证重试确实在等待、已收到 `[DONE]` 但尚未收到结束块、查验仍为处理中，然后在预算内释放锁。正常和异常退出都要释放验收端的锁。触发器所持的[事务级锁随事务结束释放](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS)，与迁移使用的会话锁分开。

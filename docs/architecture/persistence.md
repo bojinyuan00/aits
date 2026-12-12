@@ -57,7 +57,7 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 | `attempt_no` | `SMALLINT NOT NULL`，M01 加 `CHECK (attempt_no = 1)` | 第几次上游调用尝试，与 `gateway_request_id` 组成唯一约束。以后支持重试时用迁移放宽检查 |
 | `upstream_name` | `TEXT NOT NULL` | 配置中的上游名称，不记录地址 |
 | `upstream_model` | `TEXT NOT NULL` | 实际发给上游的模型名 |
-| `upstream_request_id` | `TEXT NULL`，最长 256 字符 | 上游返回的请求标识，便于对账，超长时截断 |
+| `upstream_request_id` | `TEXT NULL`，最长 256 字符 | 上游返回的请求标识，便于对账，超长时截断。取值见[响应头处理](relay.md#请求头)，不列入本地查验输出 |
 | `status_code` | `SMALLINT NULL` | 上游返回的 HTTP 状态码，未收到响应时为空 |
 | `outcome` | `TEXT NOT NULL` | 见状态枚举 |
 | `started_at`、`response_header_at`、`first_event_at`、`finished_at` | `TIMESTAMPTZ`，除 `started_at` 外可空 | 各阶段时间，用于排查首段延迟和超时。`started_at` 是记录创建时间，不代表请求已到达上游 |
@@ -130,7 +130,8 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 - **有效的一份用量。** `usage` 是对象，且三项中至少一项有效。`usage` 为 `null`、空对象或三项都无效时忽略。开启 `include_usage` 后，除最后一个分片外，每个分片都带 `"usage": null`（依据：openai-python 3.66.0 `types/chat/chat_completion_chunk.py` 的字段说明；兼容上游的实际行为仍【待验证】）。同一对象里的重复属性，以 JSON 解码后的结果为准。
 - **取最后一份有效用量。** 每份有效用量都让 `usage_chunk_count` 加一。最终取值整体采用最后一份有效用量：其中缺失的项写 `NULL`，不从更早的分片补，也不自行相加推算。后到的无效对象不覆盖已有的有效值。
 - **用量状态。** 只要收到过至少一份有效用量，终态就记 `upstream_reported`，不论请求成功、失败还是被取消；否则记 `missing`。
-- **用量明细。** `usage_detail` 只保存最后一份有效用量中 `prompt_tokens_details` 和 `completion_tokens_details` 下的非负整数项，其他内容一律丢弃。保存后的对象超过 16 KiB 时置空并记警告日志。
+- **用量明细。** [A1](../features/request-relay/spec.md#a-正常与用量) 的白名单限定两个父对象，分别是 `prompt_tokens_details` 和 `completion_tokens_details`。只保留最后一份有效用量中这两个对象的直接子项，值必须是非负整数。保留原有层级和真实的 `0`，丢弃其他父对象、嵌套对象、数组和非整数值。保存后的对象超过 16 KiB 时置空并记警告日志。
+- **【建议】** 过滤后省略没有有效子项的父对象。两个父对象都没有可保留的项时，`usage_detail` 写 `NULL`，查验输出 `null`。三项 Token 数和用量状态仍按上面的规则独立判断。
 - **【待验证】** 公司网关的流式用量是只发一次、累计上报还是分次上报，需要联调确认。取最后一份适用于只发一次和累计上报；如果实际是分次的增量，再按上游能力调整统计方式。
 
 ## 写入时机

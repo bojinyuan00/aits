@@ -1,6 +1,6 @@
 # 运行环境与部署拓扑
 
-> 状态：M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，尚未实施。本文按主题持续维护，后续里程碑在原文上修订。业务要求以[路线图](../roadmap.md)为准，本文只写实现层面的拓扑和约束。转发实现见[转发链路](relay.md)，持久化见[PostgreSQL 持久化](persistence.md)。状态标注约定见 [AGENTS.md](../../AGENTS.md)。
+> 本文说明各服务怎样启动、连接和验收。M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，2026-12-12 补充确认[访问 Key 管理命令](../progress.md#访问-key-管理命令)。尚未实施。业务范围见[路线图](../roadmap.md)，转发实现见[转发链路](relay.md)，记录方式见[持久化](persistence.md)。
 
 ## 适用范围
 
@@ -28,7 +28,7 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 
 **【已确认】** M01 使用 Compose 默认网络，暂不做网络隔离。
 
-**【已确认】** V1 起按[前后端分离](../adr/0004-frontend-backend-separation.md)扩展入口：Nginx 在同一域名下增加 `/api/`，反向代理到 `gateway` 的控制台 API；其余路径返回前端构建出的静态资源。M01 的 Nginx 只配置 `/v1/`。各服务的代码和配置在仓库中的位置见[后端代码结构与工程约定](backend.md#仓库布局)。
+**【已确认】** V1 起按[前后端分离](../adr/0004-frontend-backend-separation.md)扩展入口。Nginx 在同一域名下增加 `/api/`，反向代理到 `gateway` 的控制台 API。其余路径返回前端构建出的静态资源。M01 的 Nginx 只配置 `/v1/`。两条访问路径和各服务的文件位置见[代码目录指南](layout.md)。
 
 ## 验收环境
 
@@ -44,6 +44,14 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 - 验收报告记录 Compose 的版本。
 - 常规环境缺少上游地址或凭据时，网关启动即失败并给出明确的错误，不回落到默认值。
 
+**【建议】** 验收入口只接受预定义场景名，仍使用上述两份 Compose 文件和合成环境文件。由入口在内部选择该场景允许的值，每次切换后都重新预检最终配置。用例不能传入任意文件、地址、卷名或宿主环境变量。
+
+| 场景 | 允许改变什么 | 如何隔离 |
+| --- | --- | --- |
+| [G6 迁移失败](../features/request-relay/issues/01-skeleton-and-acceptance-env.md) | [验收专用镜像](backend.md#验收工程)和本次验收专属的全新空卷 | 正常启动与失败启动分开，`gateway` 和 `migrate` 都指向本轮同一镜像。核实卷归属和空卷条件，常规卷和原验收卷保留 |
+| [D3a、D3b](../features/request-relay/issues/07-timeouts.md) | 假上游的协议和测试端口 | 解析 URL 后核对主机名必须等于 `fake-upstream`，协议和端口也必须与场景相符 |
+| [D15](../features/request-relay/issues/07-timeouts.md) | 缩短 Nginx 读超时 | 仅本场景让 Nginx 先超时。串行运行，结束或异常退出后恢复普通配置并再次预检 |
+
 ## 配置与密钥
 
 - **【已确认】** 密钥留在获准的环境中，不进 Git（[AGENTS.md](../../AGENTS.md)）。仓库的 `.gitignore` 忽略 `.env` 和 `.env.*`，保留 `.env.example`。
@@ -54,7 +62,9 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 ## 本地测试访问 Key
 
 - **【已确认】** M01 提供一个本地测试访问 Key（[路线图](../roadmap.md)）。Key 的格式和摘要方式见[持久化](persistence.md#access_keys-访问-key)。
-- **【已确认】** 通过网关二进制的管理子命令签发和撤销，例如 `docker compose exec gateway aits key create --name local-test --json` 和 `aits key revoke <key_prefix>`。明文只输出一次，数据库只存摘要和前缀。撤销用于验收已撤销 Key 的场景，不新增对外的 Key 管理接口。
+- **【已确认】** 按[项目负责人 2026-12-12 的决定](../progress.md#访问-key-管理命令)，签发和撤销都用网关的本地管理命令，M01 不新增对外的 Key 管理接口。
+  - **签发**　`aits key create --name local-test --json` 在保存成功后返回新记录的 `id` 和访问 Key 明文。明文只显示一次，数据库仅保存 Key 的摘要和展示前缀。
+  - **撤销**　`aits key revoke <id>` 使用签发时返回的 `access_keys.id`，只撤销该记录。[`key_prefix` 不保证唯一](persistence.md#access_keys-访问-key)，只用于展示，不接受它作为撤销参数。
 - **【已确认】** 不在启动时从环境变量自动写入 Key。如果每次启动都重新写入，就验证不了“重启后已签发的 Key 仍可用”。
 
 ## Nginx 代理
@@ -93,7 +103,8 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
   - `docker compose restart`。它会去掉没有标记 `restart: true` 的 `depends_on` 关系，并且会重启已经退出的 `migrate` 容器（依据：Docker Compose `pkg/compose/restart.go`）。所以 `migrate` 和 `gateway` 对 `postgres`、`nginx` 对 `gateway` 的依赖都标记 `restart: true`，`migrate` 重复执行时没有待执行的迁移，直接成功退出。验收时检查 `migrate` 的退出状态。
   - `docker compose down` 后再 `docker compose up -d`，走完整的迁移和启动顺序。`down -v` 会删除数据卷，不算正常重启。
 - **【已确认】** 反过来，`restart: true` 也意味着用 Compose 重启 `postgres` 时会连带重启 `gateway`。需要“只中断数据库、网关保持运行”的验收场景，直接用 Docker 命令操作数据库容器，绕过 Compose 的依赖处理：先 `docker stop` 停住数据库容器，在脚本控制的中断窗口内发请求，再 `docker start` 恢复。`docker restart` 可能在测试请求到达前就恢复完毕，无法稳定观察中断。验收断言网关容器没有重启。
-- **【已确认】** 网关收到 `SIGTERM` 后停止接收新请求，在排空时限内等待在途请求结束。超时仍未结束的请求被取消，结束原因记为 `gateway_interrupted`，已经收到的有效用量照常入库，规则见[持久化](persistence.md#写入时机)。Compose 的 `stop_grace_period` 不小于排空时限、终态写库预算与 2 秒之和。
+- **【已确认】** 网关收到 `SIGTERM` 后停止接收新请求，在排空时限内等待在途请求结束。超时仍未结束的请求被取消，结束原因记为 `gateway_interrupted`，已经收到的有效用量照常入库，规则见[持久化](persistence.md#写入时机)。
+- **【已确认】** Compose 的 `stop_grace_period` 要同时满足两条约束。按[两阶段停止](backend.md#进程生命周期)和[任务 12](../features/request-relay/issues/12-restart-and-shutdown.md)，它必须大于排空时限与取消后等待上限之和。它还须不小于排空时限、终态写库预算与 2 秒之和。取消后可能还要写出错误帧并回收资源，只算写库时间会低估等待上限。
 - M01 不做备份和恢复，首次共享部署前在运维文档里确定。
 
 ## 请求查验入口

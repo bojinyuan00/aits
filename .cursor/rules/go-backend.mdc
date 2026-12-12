@@ -6,17 +6,19 @@ alwaysApply: false
 
 # AITS 后端 Go 约定
 
-正式来源是 `docs/architecture/backend.md`，与本文不一致时以它为准。业务行为以 `docs/features/<feature>/spec.md` 为准，实现前先读对应规格和 `docs/architecture/` 下的设计。
+正式来源是 `docs/architecture/backend.md`，与本文不一致时以它为准。先读对应规格和任务，用 `docs/architecture/layout.md` 定位相关包。只执行已确认的约定，文件名示例仅供参考。
 
 ## 结构与依赖
 
-- 入口只有 `cmd/aits`（→ `cli` → `app`）和 `cmd/fake-upstream`（→ `fakeupstream`），业务代码放在 `backend/internal/<包>/`。依赖方向按 backend.md 的“包的依赖方向”一表，不反向、不成环。
+- M01 入口只有 `cmd/aits`（→ `cli` → `app`）和 `cmd/fake-upstream`（→ `fakeupstream`），业务代码放在 `backend/internal/<包>/`。依赖方向按 backend.md 的“包的依赖方向”一表，不反向、不成环。
+- 签发访问 Key 时 `app` 直接调用 `accesskey`，由 `store` 保存记录。撤销只用签发返回的记录 ID，`key_prefix` 仅供展示，见 `docs/architecture/runtime.md` 的“本地测试访问 Key”。
 - 只有 `httpserver` 引用 Gin，只有 `store` 引用 GORM，只有 `migrations` 引用 goose；`*gorm.DB` 不传出 `store`。
 - `relay` 只用标准库的 `http.ResponseWriter` 和 `*http.Request`，写出经 `httpserver` 的适配器，Flush 错误必须能报告（见“入口、请求标识与写出”）。
 - `sse`、`usage` 只依赖标准库（`sse` 可依赖 `usage`），不计时、不做 I/O、不写日志；`sse` 由 `relay` 逐段喂字节。
 - `fakeupstream` 不引用网关的任何包。
 - 构造函数显式传入依赖；不用包级可变状态，不在 `init()` 中初始化。接口只在有实际替换需求时由使用方定义。
-- 启动、就绪和两阶段停止由 `app` 负责，见“进程生命周期”；`store` 的终态写入报告已提交、确定未提交或结果不明，见“存储与流处理的接口”。
+- 启动、就绪和两阶段停止由 `app` 负责。排空到期先确定为 `gateway_interrupted` 时，保留已收到的用量，按“进程生命周期”的停机分支收尾，不补 `[DONE]`。
+- `store` 的终态写入报告已提交、确定未提交或结果不明，见“存储与流处理的接口”。
 
 ## 编码
 

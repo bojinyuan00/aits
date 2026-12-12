@@ -6,7 +6,8 @@
 
 - **了解项目**：先读[路线图](roadmap.md)和[当前进度](progress.md)，遇到不确定的名词查[术语表](../GLOSSARY.md)。
 - **参与协作**：先读 [AGENTS.md](../AGENTS.md)，里面有工作流程、状态标注、文档规则和技术约定。
-- **实现某个功能**：读对应的功能规格和任务，再读 `architecture/` 下的相关设计。
+- **了解代码怎么放**，从[代码目录指南](architecture/layout.md)看前后端、部署和验收怎样配合。
+- **实现某个功能**，读对应规格和任务，再[按任务找代码](architecture/layout.md#按任务找代码)，查看相关设计。
 - **想知道某个决定的理由**：查 `adr/`。
 
 ## 目录
@@ -18,8 +19,8 @@
   - [`AGENTS.md`](../AGENTS.md)：协作规则，包括工作流程、状态标注、文档维护规则、技术约定和保密要求。人和 AI 智能体都遵守
   - [`GLOSSARY.md`](../GLOSSARY.md)：术语表，业务名词的唯一定义
   - **`.cursor/rules/`** Cursor 规则，是正式文档的摘要，与正式文档不一致时以正式文档为准
-    - [`go-backend.mdc`](../.cursor/rules/go-backend.mdc)：编辑 `backend/` 下的 Go 文件时自动加载，摘自下文的 `architecture/backend.md`
-  - **`backend/`、`frontend/`、`acceptance/`、`deploy/`** 代码目录（尚未创建），布局见下文的 `architecture/backend.md`
+    - [`go-backend.mdc`](../.cursor/rules/go-backend.mdc)：后端规则摘要，匹配 `backend/**/*.go`，自动加载待任务 01 验证
+  - **`backend/`、`frontend/`、`acceptance/`、`deploy/`** 规划中的工程目录，创建阶段见下文的 `architecture/layout.md`
   - **`docs/`** 正式文档
     - [`README.md`](README.md)：文档地图，即本页
     - [`roadmap.md`](roadmap.md)：产品方向、V1 范围、里程碑和各里程碑的验收要求
@@ -30,7 +31,9 @@
       - [`0003-gorm-data-access.md`](adr/0003-gorm-data-access.md)：数据访问层使用 GORM 加 pgx
       - [`0004-frontend-backend-separation.md`](adr/0004-frontend-backend-separation.md)：前后端分离，同一仓库按目录划分，Nginx 同域按路径分流
     - **`architecture/`** 实现层设计，按主题持续修订
-      - [`backend.md`](architecture/backend.md)：后端代码结构与工程约定，包括仓库布局、包的依赖方向、入口与写出适配、进程生命周期、存储与流处理的接口、编码与测试约定和验收工程的组织
+      - [`layout.md`](architecture/layout.md)：仓库布局、两条访问路径和 M01 任务与代码对照表
+      - [`backend.md`](architecture/backend.md)：Go 包、依赖方向、关键接口、编码与测试约定、验收工程
+      - [`frontend.md`](architecture/frontend.md)：V1 网页的目录建议、页面与控制台后端的分工、接口改动示例
       - [`runtime.md`](architecture/runtime.md)：运行环境，包括 Compose 服务拓扑、配置与密钥、Nginx 代理、健康检查、重启验收和镜像构建
       - [`persistence.md`](architecture/persistence.md)：PostgreSQL 持久化，包括表结构、状态枚举、用量提取规则、写入时机和迁移方式
       - [`relay.md`](architecture/relay.md)：转发链路，包括请求改写、请求头白名单、单次调用防护、超时分层和 SSE 处理
@@ -68,3 +71,4 @@
       - [`gpt-backend-conventions-review.md`](../.scratch/reviews/gpt-backend-conventions-review.md)：GPT 对前后端分离 ADR 与后端工程约定的评审报告
       - [`backend-conventions-recheck-brief.md`](../.scratch/reviews/backend-conventions-recheck-brief.md)：后端工程约定修订后的脱敏复核简报，交 GPT 复核
       - [`gpt-backend-conventions-recheck.md`](../.scratch/reviews/gpt-backend-conventions-recheck.md)：GPT 对修订后的后端工程约定和 13 张任务拆分的复核报告
+      - [`antigravity-carbon-m01-readiness-review.md`](../.scratch/reviews/antigravity-carbon-m01-readiness-review.md)：Antigravity Carbon High 的开工前评审、工程目录复评摘要与 GPT 复核

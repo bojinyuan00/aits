@@ -6,7 +6,9 @@
 
 **Status:** ready-for-agent
 
-**What to build:** 开发者在仓库根目录通过验收的包装入口，一条命令启动隔离的验收环境：Nginx、网关、PostgreSQL、迁移任务和假上游全部就绪；网关核对迁移版本、完成启动清扫后才报告就绪。Go 改动有统一的检查入口。本任务还不转发模型请求，交付的是后续任务共用的骨架。规格见 [request-relay](../spec.md)，代码组织见[后端代码结构与工程约定](../../../architecture/backend.md)，运行环境见[运行环境与部署拓扑](../../../architecture/runtime.md)。
+**What to build:** 开发者在仓库根目录通过验收入口，用一条命令启动隔离的验收环境。迁移任务成功退出，网关核对迁移版本、完成启动清扫后才报告就绪。Nginx、网关、PostgreSQL 和假上游可用。Go 改动有统一的检查入口。本任务还不转发模型请求。
+
+先看[仓库布局和本任务涉及的包](../../../architecture/layout.md#按任务找代码)，再对照[后端工程约定](../../../architecture/backend.md)、[运行环境](../../../architecture/runtime.md)和[规格](../spec.md)。G6 的失败迁移放置建议见[验收工程](../../../architecture/backend.md#验收工程)。
 
 - [ ] 后端的模块、目录和包的依赖方向符合后端约定；统一检查入口从后端目录运行，确认 Go 为 1.27.5，依次执行格式检查、`go vet`、`golangci-lint` 和开启 cgo 的 `go test -race`，并核对 `goimports`、`golangci-lint` 的实际版本。
 - [ ] 实测并在“实施与验证”中记录 Gin、GORM 及其 PostgreSQL 驱动、goose、YAML 库、UUIDv7 的来源、`goimports`、`golangci-lint`、Python 和 uv 的实际版本。
@@ -17,9 +19,11 @@
 - [ ] Nginx 只为 `/v1/` 写一个 `location`，带运行环境要求的代理参数。
 - [ ] 假上游能启动，有控制接口，能报告收到的调用次数，后续任务在此基础上扩展行为。
 - [ ] 验收工程用 uv 锁定依赖（`uv run --locked`），pytest 用例能启动环境并断言各服务健康；虚拟环境和缓存目录加入 `.gitignore`。
-- [ ] [G6](../spec.md#g-重启与中断)：先证明正常迁移后服务能就绪，再换成一个故意失败、尚未应用过的迁移，`migrate` 非零退出，`gateway` 不启动或不就绪。
+- [ ] [G6](../spec.md#g-重启与中断) 先证明正常迁移后服务能就绪。再用独立的干净验收卷和一个故意失败、尚未应用过的迁移启动，确认失败来自预期迁移，`migrate` 非零退出，`gateway` 不启动或不就绪。复位后验证正常配置可再次启动。见[验收环境隔离](../../../architecture/runtime.md#验收环境)。
 - [ ] Cursor 规则的加载：分别打开一个后端 Go 文件和一个不匹配的文件，记录规则是否按预期加载。
 
 ## 实施与验证
 
 ## Comments
+
+- 2026-12-12 评审建议。先在配置设计中对齐[各时限名称与职责](../../../architecture/relay.md#超时与期限)和[两阶段停止](../../../architecture/backend.md#进程生命周期)，让并行任务共用同一套字段。各阶段按任务实现和校验，01 不提前实现转发或要求填写尚未使用的参数。
