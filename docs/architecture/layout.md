@@ -1,10 +1,10 @@
 # 代码目录指南
 
-> 从一项任务找到要改的代码、配置和测试。状态为实施前规划。目录树展示目标位置，标有【建议】的部分供评审，项目负责人确认后才成为约定。
+> 从一项任务找到要改的代码、配置和测试。M01 正在实施。目录树展示目标位置，标有【建议】的部分供评审，项目负责人确认后才成为约定。
 
 ## 仓库布局
 
-**【已确认】** [ADR-0004](../adr/0004-frontend-backend-separation.md) 规定前后端同仓、各自构建。下图中 `scripts/` 和 `docs/` 已存在。[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md) 搭建后端、部署和验收环境。V1 开发网页时再创建 `frontend/`。
+**【已确认】** [ADR-0004](../adr/0004-frontend-backend-separation.md) 规定前后端同仓、各自构建。下图除 `frontend/` 外均已创建。[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md) 搭建后端、部署和验收环境。V1 开发网页时再创建 `frontend/`。
 
 ```text
 aits/

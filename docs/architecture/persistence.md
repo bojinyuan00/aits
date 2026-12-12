@@ -1,6 +1,6 @@
 # PostgreSQL 持久化
 
-> 状态：M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，尚未实施。本文按主题持续维护，V1 的账户、试用开通和用量上限等数据在后续里程碑增补到本文。业务要求以[路线图](../roadmap.md)为准，运行拓扑见[运行环境](runtime.md)，转发实现见[转发链路](relay.md)。状态标注约定见 [AGENTS.md](../../AGENTS.md)。
+> 状态：M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，正在分任务实施，进展见[当前进度](../progress.md)。本文按主题持续维护，V1 的账户、试用开通和用量上限等数据在后续里程碑增补到本文。业务要求以[路线图](../roadmap.md)为准，运行拓扑见[运行环境](runtime.md)，转发实现见[转发链路](relay.md)。状态标注约定见 [AGENTS.md](../../AGENTS.md)。
 
 ## 已确认的前提
 

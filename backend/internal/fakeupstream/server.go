@@ -1,0 +1,29 @@
+package fakeupstream
+
+import (
+	"encoding/json"
+	"net/http"
+	"sync/atomic"
+	"time"
+)
+
+// Run 将控制端口和模拟上游分开，探针不计入转发次数。
+func Run() error {
+	var calls atomic.Uint64
+	control := http.NewServeMux()
+	control.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
+	control.HandleFunc("GET /calls", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]uint64{"calls": calls.Load()})
+	})
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNotImplemented)
+	})
+	done := make(chan error, 2)
+	for address, handler := range map[string]http.Handler{":8081": upstream, ":9090": control} {
+		server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+		go func() { done <- server.ListenAndServe() }()
+	}
+	return <-done
+}

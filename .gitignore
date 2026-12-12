@@ -5,3 +5,10 @@
 
 # Python 运行时缓存
 __pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+/backend/.tools/
+/backend/aits
+/backend/fake-upstream

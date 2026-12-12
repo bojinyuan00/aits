@@ -1,0 +1,9 @@
+log_level: info
+db_op_timeout: 3s
+startup_sweep: true
+upstreams:
+  - name: primary
+models:
+  - name: aits-text
+    upstream: primary
+    upstream_model: text

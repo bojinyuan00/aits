@@ -54,6 +54,12 @@ class RepoTest(unittest.TestCase):
     def problems(self):
         return check_docs.run(self.root)[1]
 
+    def test_ignores_acceptance_artifacts(self):
+        self.write("docs/a.md", "# A\n")
+        for directory in (".venv", ".pytest_cache", ".ruff_cache"):
+            self.write(f"acceptance/{directory}/pkg/README.md", "[link](missing.md)")
+        self.assertEqual(self.problems(), [])
+
     def test_valid_links_pass(self):
         self.write(
             "docs/a.md",

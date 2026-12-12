@@ -1,0 +1,181 @@
+"""验收专用的 Compose 入口。只允许仓库内的两份配置和合成环境文件。"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[2]
+PROJECT = "aits-acceptance"
+PORTS = {"nginx": (18080, 80), "gateway": (18081, 8080), "fake-upstream": (18082, 9090)}
+
+
+def docker(*args, check=True, timeout=120):
+    env = {key: os.environ[key] for key in ("HOME", "PATH")}
+    env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+    try:
+        result = subprocess.run(
+            ["docker", *args], cwd=ROOT, env=env, capture_output=True,
+            text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("Docker 不可用或操作超时") from None
+    if check and result.returncode:
+        # config、exec、logs 的内容和命令行都可能带有敏感值。
+        raise RuntimeError(f"Docker {args[0]} 失败，退出码 {result.returncode}")
+    return result
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def validate(config, project):
+    services = config["services"]
+    require(config["name"] == project and set(services) == {*PORTS, "postgres", "migrate"},
+            "验收项目或服务不符")
+    env = services["gateway"]["environment"]
+    require(env["AITS_UPSTREAM_PRIMARY_BASE_URL"] == "http://fake-upstream:8081/v1"
+            and env["AITS_UPSTREAM_PRIMARY_API_KEY"] == "synthetic-only",
+            "假上游配置不符")
+    for service in ("gateway", "migrate"):
+        require(services[service]["image"] == f"{project}-gateway:local"
+                and services[service]["environment"]["AITS_DB_PASSWORD"] == "acceptance-db-only",
+                "验收镜像或数据库配置不符")
+    require(services["postgres"]["environment"]["POSTGRES_PASSWORD"] == "acceptance-db-only",
+            "验收数据库配置不符")
+    volumes = config["volumes"]
+    require(set(volumes) == {"pgdata"} and volumes["pgdata"] == {"name": f"{project}_pgdata"},
+            "数据卷不属于验收项目")
+    mounts = services["postgres"]["volumes"]
+    require(len(mounts) == 1 and mounts[0]["type"] == "volume"
+            and mounts[0]["source"] == "pgdata" and mounts[0]["target"] == "/var/lib/postgresql",
+            "数据库挂载不符")
+    for name, service in services.items():
+        ports = service.get("ports", [])
+        require(not service.get("network_mode") and len(ports) == int(name in PORTS),
+                "验收端口或网络模式不符")
+        for port in ports:
+            require(port.get("host_ip") == "127.0.0.1"
+                    and (int(port["published"]), port["target"]) == PORTS[name],
+                    "验收端口绑定不符")
+
+
+class Compose:
+    def __init__(self, *, g6=False):
+        self.g6 = g6
+        self.project = PROJECT + (f"-g6-{uuid4().hex}" if g6 else "")
+        self.volume = self.project + "_pgdata"
+
+    def _run(self, *args, **options):
+        return docker(
+            "compose", "--project-directory", ROOT, "--project-name", self.project,
+            "--env-file", ROOT / "compose.acceptance.env",
+            "-f", ROOT / "compose.yaml", "-f", ROOT / "compose.acceptance.yaml",
+            *args, **options,
+        )
+
+    def _owned_volume(self):
+        if self.volume not in docker("volume", "ls", "-q").stdout.splitlines():
+            return False
+        labels = json.loads(docker("volume", "inspect", "--format", "{{json .Labels}}", self.volume).stdout)
+        require(labels and labels.get("com.docker.compose.project") == self.project
+                and labels.get("com.docker.compose.volume") == "pgdata", "已有卷归属不符")
+        return True
+
+    def preflight(self):
+        try:
+            validate(json.loads(self._run("config", "--format", "json").stdout), self.project)
+        except (KeyError, TypeError, ValueError, IndexError):
+            raise RuntimeError("无法核实验收配置") from None
+        exists = self._owned_volume()
+        require(not (self.g6 and exists), "G6 要求全新卷")
+
+    def states(self):
+        lines = self._run("ps", "--all", "--format", "json").stdout.splitlines()
+        return {row["Service"]: row for row in map(json.loads, lines)}
+
+    def wait_ready(self):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            states = self.states()
+            if (all(states.get(s, {}).get("Health") == "healthy"
+                    for s in ("nginx", "gateway", "fake-upstream", "postgres"))
+                    and states.get("migrate", {}).get("State") == "exited"
+                    and states["migrate"]["ExitCode"] == 0):
+                return
+            time.sleep(0.5)
+        raise RuntimeError("验收环境未如期就绪")
+
+    def up(self, *, build=True):
+        require(not self.g6, "请使用 G6 专用入口")
+        self.preflight()
+        if build:
+            self._run("build", "gateway", "fake-upstream", timeout=900)
+        self._run("up", "-d", "--no-build")
+        self.wait_ready()
+
+    def restart(self):
+        self.preflight()
+        self._run("restart")
+        self.wait_ready()
+
+    def stop(self, *services):
+        self._run("stop", *services)
+
+    def down(self):
+        self._run("down")
+
+    def execute(self, service, *args, **options):
+        return self._run("exec", "-T", service, *args, **options)
+
+    def query(self, sql):
+        return self.execute("postgres", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+                            "-U", "aits", "-d", "aits", "-c", sql).stdout.strip()
+
+    def logs(self, service, *, since=None):
+        flags = ["--since", since] if since else []
+        return self._run("logs", "--no-log-prefix", "--no-color", *flags, service).stdout
+
+    def start_g6(self):
+        require(self.g6, "G6 需要独立项目")
+        self.preflight()
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("cmd", "internal", "configs"):
+                shutil.copytree(ROOT / "backend" / name, Path(tmp) / name)
+            for name in ("go.mod", "go.sum", ".dockerignore", "Dockerfile"):
+                shutil.copy(ROOT / "backend" / name, tmp)
+            shutil.copy(ROOT / "acceptance/fixtures/00002_fail.sql", Path(tmp) / "internal/migrations")
+            docker("build", "--target", "gateway", "-t", self.project + "-gateway:local", tmp, timeout=900)
+        docker("image", "tag", PROJECT + "-fake-upstream:local", self.project + "-fake-upstream:local")
+        self.preflight()
+        result = self._run("up", "-d", "--no-build", check=False)
+        require(self._owned_volume(), "G6 卷未创建")
+        return result.returncode
+
+    def remove_g6(self):
+        require(self.g6, "只清理本轮 G6 资源")
+        self.down()
+        if self._owned_volume():
+            docker("volume", "rm", self.volume)
+        for tag in ("gateway", "fake-upstream"):
+            image = f"{self.project}-{tag}:local"
+            if docker("image", "inspect", image, check=False).returncode == 0:
+                docker("image", "rm", image)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["preflight", "up", "restart", "stop", "down"])
+    action = parser.parse_args().action
+    try:
+        getattr(Compose(), action)()
+    except RuntimeError as exc:
+        parser.exit(1, f"{action} 失败，{exc}\n")
+    print(f"{action} 通过")

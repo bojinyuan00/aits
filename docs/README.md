@@ -20,7 +20,7 @@
   - [`GLOSSARY.md`](../GLOSSARY.md)：术语表，业务名词的唯一定义
   - **`.cursor/rules/`** Cursor 规则，是正式文档的摘要，与正式文档不一致时以正式文档为准
     - [`go-backend.mdc`](../.cursor/rules/go-backend.mdc)：后端规则摘要，匹配 `backend/**/*.go`，自动加载待任务 01 验证
-  - **`backend/`、`frontend/`、`acceptance/`、`deploy/`** 规划中的工程目录，创建阶段见下文的 `architecture/layout.md`
+  - **`backend/`、`acceptance/`、`deploy/`** 已有工程骨架，`frontend/` 留到 V1，详见下文的 `architecture/layout.md`
   - **`docs/`** 正式文档
     - [`README.md`](README.md)：文档地图，即本页
     - [`roadmap.md`](roadmap.md)：产品方向、V1 范围、里程碑和各里程碑的验收要求

@@ -1,6 +1,6 @@
 # 运行环境与部署拓扑
 
-> 本文说明各服务怎样启动、连接和验收。M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，2026-12-12 补充确认[访问 Key 管理命令](../progress.md#访问-key-管理命令)。尚未实施。业务范围见[路线图](../roadmap.md)，转发实现见[转发链路](relay.md)，记录方式见[持久化](persistence.md)。
+> 本文说明各服务怎样启动、连接和验收。M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，2026-12-12 补充确认[访问 Key 管理命令](../progress.md#访问-key-管理命令)。正在分任务实施，进展见[当前进度](../progress.md)。业务范围见[路线图](../roadmap.md)，转发实现见[转发链路](relay.md)，记录方式见[持久化](persistence.md)。
 
 ## 适用范围
 
@@ -32,6 +32,8 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 
 ## 验收环境
 
+[从仓库根目录启动](../../README.md#在-mac-上启动隔离验收)。入口位于 `acceptance/harness/compose.py`，支持 `preflight`、`up`、`restart`、`stop` 和 `down`。项目 `aits-acceptance` 仅在回环地址开放 18080（Nginx）、18081（网关）和 18082（假上游控制接口）。`down` 保留 `aits-acceptance_pgdata`。G6 会暂时下线该项目，用随机后缀的新项目创建全新卷，结束后只清理该次故障场景的资源并恢复原项目。
+
 **【已确认】** Compose profile 只能决定启动哪些服务，不能修改其他服务的环境变量，所以验收环境用单独的覆盖文件，而不是 profile：
 
 - 常规环境只用 `compose.yaml`，启动 `nginx`、`gateway`、`postgres` 和 `migrate`，上游配置来自 `.env`。
@@ -53,6 +55,8 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 | [D15](../features/request-relay/issues/07-timeouts.md) | 缩短 Nginx 读超时 | 仅本场景让 Nginx 先超时。串行运行，结束或异常退出后恢复普通配置并再次预检 |
 
 ## 配置与密钥
+
+任务 01 按上游名称读取环境变量。`primary` 对应 `AITS_UPSTREAM_PRIMARY_BASE_URL` 和 `AITS_UPSTREAM_PRIMARY_API_KEY`。名称以小写英文字母开头，只含小写英文字母、数字和下划线。数据库密码使用 `AITS_DB_PASSWORD`。常规环境使用 `.env.example` 中列出的字段。命令行健康检查只访问本机，迁移只需要数据库配置。
 
 - **【已确认】** 密钥留在获准的环境中，不进 Git（[AGENTS.md](../../AGENTS.md)）。仓库的 `.gitignore` 忽略 `.env` 和 `.env.*`，保留 `.env.example`。
 - **【已确认】** 非敏感配置放在仓库内的 YAML 文件，包括对外模型名到上游的映射、超时和日志级别。真实上游的地址、上游凭据和数据库密码都放在 `.env`，不写进入库的 YAML。环境变量的优先级高于 YAML。
@@ -78,6 +82,7 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 - `proxy_intercept_errors` 保持默认的 `off`，网关返回的 JSON 错误、`x-request-id` 和重试相关的响应头原样传给客户端。
 - 设置 `proxy_next_upstream off`，Nginx 不把请求转给其他上游服务器重试。
 - `proxy_read_timeout` 的取值约束见[转发链路的超时与期限](relay.md#超时与期限)。
+- 任务 01 设置 `proxy_connect_timeout 2s`。连接超时也会进入 Nginx 的 504 错误处理，模板按 `$upstream_connect_time` 是否已有数值区分。未建立连接返回 502，已经连接后等不到响应头才返回 504。实测见[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)。
 - `client_max_body_size 10m`，即 10 MiB，与网关的请求体上限一致。Nginx 默认只有 1 MB，长上下文的请求很容易超过。
 - Nginx 自己产生的错误用 `error_page` 返回 OpenAI 格式的 JSON 错误体，而不是默认的 HTML 页面，包括 408、413、502、503、504，状态和错误码见[规格](../features/request-relay/spec.md#nginx-返回的错误)。这类响应都不带 `x-request-id`。其中 408（客户端上传超过 `client_body_timeout`）、413 和连不上网关的 502，请求确定没有到达网关，不产生网关请求记录；读网关超时的 504 发生时，网关可能还没建记录，也可能已经建了；已建的记录按网关最先确定的结束原因写入终态，通常是网关看到连接断开后的客户端取消。504 同样带 `x-should-retry: false`。
 - 访问日志记录 `$upstream_http_x_request_id`，Nginx 日志就能和网关请求的记录对上。Nginx 不自行生成请求标识。

@@ -40,4 +40,4 @@ alwaysApply: false
 ## 测试与检查
 
 - 只在规格确认的切入点写测试：黑盒验收（`acceptance/`）和 `sse` 包（外部测试包 `sse_test`，表格驱动，只经公开接口）。唯一例外是“终态写入提交结果不明”的决策纯函数的窄测试。其他包需要单独测试时先修订规格。
-- Go 改动用 `backend/` 的统一检查入口检查（格式、`go vet`、`golangci-lint`、`CGO_ENABLED=1 go test -race ./...`）。
+- Go 改动在 `backend/` 下运行 `./check.sh`（格式、`go vet`、`golangci-lint`、`CGO_ENABLED=1 go test -race ./...`）。

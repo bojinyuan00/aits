@@ -4,19 +4,19 @@
 
 ## 当前阶段
 
-**M01 已完成规划，等待项目负责人下达开发指令。** [转发规格](features/request-relay/spec.md)已确认，13 张任务已拆好。仓库还没有可运行的网关或网页。项目负责人已在 WorkBuddy 验证公司网关可用，AITS 自己的转发、SSE 和用量仍待验收。
+**M01 已开工，任务 01 已通过本机运行验收，待独立复查。** [转发规格](features/request-relay/spec.md)已确认，13 张任务已拆好。项目负责人已在 WorkBuddy 验证公司网关可用，AITS 自己的转发、SSE 和用量仍待验收。
 
-2026-12-12 两轮 Antigravity Carbon High 评审和 GPT 复核均未发现阻止任务 01 启动的规划问题。[工程目录复评](../.scratch/reviews/antigravity-carbon-m01-readiness-review.md#工程目录复评)保留了对包划分、启动清扫和验收分工的建议与分歧。尚未执行构建或运行验收。
+2026-12-12 两轮 Antigravity Carbon High 评审和 GPT 复核均未发现阻止任务 01 启动的规划问题。[工程目录复评](../.scratch/reviews/antigravity-carbon-m01-readiness-review.md#工程目录复评)保留了对包划分、启动清扫和验收分工的建议与分歧。运行证据见[任务 01 实施与验证](features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)。
 
 | 何时 | 先看什么 | 结论 |
 | --- | --- | --- |
-| 准备开工 | [01 工程骨架与验收环境](features/request-relay/issues/01-skeleton-and-acceptance-env.md) · [目录指南](architecture/layout.md) | 先让本地环境能启动、能检查、能隔离验收 |
+| 复查 01 | [01 工程骨架与验收环境](features/request-relay/issues/01-skeleton-and-acceptance-env.md) · [目录指南](architecture/layout.md) | 隔离环境 10 项验收通过，Cursor 的规则自动加载仍待验证 |
 | 实现 02 时 | [签发的包依赖](architecture/backend.md#签发访问-key) · [本地管理命令](architecture/runtime.md#本地测试访问-key) | 签发和撤销方式均已确认，待实施 |
 | 规划 V1 | [前端目录与控制台分工](architecture/frontend.md) | 前后端分离已确认，具体目录和框架尚未定稿 |
 
 ## 下一步
 
-1. 获准后先做 01，再做 [02 非流式最短链路](features/request-relay/issues/02-non-stream-tracer.md)。工具版本和 Cursor 规则的加载效果在 01 实测。
+1. 通过 Orca Orchestration 交给 Antigravity 的 Claude Opus 5.5 High 独立复查，解决阻塞问题后进入 [02 非流式最短链路](features/request-relay/issues/02-non-stream-tracer.md)。
 2. 后续以每张任务的 `Blocked by` 为准。02 完成后可并行做 03、04。04 完成后可并行做 05 至 09、11、12。10 需要 06 和 07 都完成。[按任务找代码](architecture/layout.md#按任务找代码)可以直接打开各张任务。
 3. 01 至 12 完成且获得私有联调授权后，由人工执行 [13 真实上游联调](features/request-relay/issues/13-real-upstream-trial.md)。
 

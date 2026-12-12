@@ -1,6 +1,6 @@
 # 后端代码结构与工程约定
 
-> 本文规定 `backend/` 的包、依赖方向、关键接口和编码约定。项目负责人于 2026-12-11 确认 M01 工程约定，2026-12-12 确认[签发访问 Key 的依赖](../progress.md#访问-key-管理命令)。尚未实施。标为【建议】的条目尚未生效。原方案见[评审](../../.scratch/reviews/gpt-backend-conventions-review.md)和[复核](../../.scratch/reviews/gpt-backend-conventions-recheck.md)。
+> 本文规定 `backend/` 的包、依赖方向、关键接口和编码约定。项目负责人于 2026-12-11 确认 M01 工程约定，2026-12-12 确认[签发访问 Key 的依赖](../progress.md#访问-key-管理命令)。正在分任务实施，进展见[当前进度](../progress.md)。标为【建议】的条目尚未生效。原方案见[评审](../../.scratch/reviews/gpt-backend-conventions-review.md)和[复核](../../.scratch/reviews/gpt-backend-conventions-recheck.md)。
 
 ## 仓库布局
 
@@ -173,7 +173,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 
 **【已确认】**
 
-- `backend/` 提供一个统一的检查入口，Go 相关的改动都用它检查，具体形式在第一张任务中确定。它从 `backend/` 运行，依次执行：确认实际的 Go 版本是 1.27.5；`goimports` 格式检查；`go vet`；`golangci-lint`；`go test -race ./...`。
+- `backend/` 提供一个统一的检查入口，Go 相关的改动都用它检查，入口为 `./check.sh`。它从 `backend/` 运行，依次执行：确认实际的 Go 版本是 1.27.5；`goimports` 格式检查；`go vet`；`golangci-lint`；`go test -race ./...`。
 - race 检测要求开启 cgo（[Go race detector](https://go.dev/doc/articles/race_detector#Requirements)），所以 `go test -race` 在开发机上以 `CGO_ENABLED=1` 运行。发布镜像仍以 `CGO_ENABLED=0` 构建，两者分开。
 - `goimports` 和 `golangci-lint` 的版本锁定在检查入口中，入口运行时核对二进制的实际版本。`.golangci.yml` 的 `version` 字段只表示配置格式，不能锁定工具版本。
 - `go.mod` 声明 `go 1.27` 和 `toolchain go1.27.5`，`go.sum` 入库，容器构建设置 `GOTOOLCHAIN=local` 并以只读模块模式构建。`GOTOOLCHAIN=local` 只会使用当前安装的 Go，不能保证版本正确，所以版本由检查入口和构建镜像的标签共同保证。

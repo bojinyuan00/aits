@@ -1,0 +1,76 @@
+x-gateway: &gateway
+  image: ${COMPOSE_PROJECT_NAME}-gateway:local
+  build:
+    context: ./backend
+    target: gateway
+  pull_policy: never
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: aits
+      POSTGRES_DB: aits
+      POSTGRES_PASSWORD: ${AITS_DB_PASSWORD:?missing AITS_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  migrate:
+    <<: *gateway
+    command: ["migrate", "up"]
+    environment:
+      AITS_DB_PASSWORD: ${AITS_DB_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        restart: true
+
+  gateway:
+    <<: *gateway
+    environment:
+      AITS_DB_PASSWORD: ${AITS_DB_PASSWORD}
+      AITS_UPSTREAM_PRIMARY_BASE_URL: ${AITS_UPSTREAM_PRIMARY_BASE_URL:-}
+      AITS_UPSTREAM_PRIMARY_API_KEY: ${AITS_UPSTREAM_PRIMARY_API_KEY:-}
+      AITS_DB_OP_TIMEOUT:
+      AITS_LOG_LEVEL:
+      AITS_STARTUP_SWEEP:
+    depends_on:
+      postgres:
+        condition: service_healthy
+        restart: true
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "aits", "healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  nginx:
+    image: nginx:1.30-alpine
+    depends_on:
+      gateway:
+        condition: service_healthy
+        restart: true
+    environment:
+      NGINX_ENVSUBST_FILTER: ^AITS_NGINX_
+      AITS_NGINX_PROXY_READ_TIMEOUT: 120s
+    volumes:
+      - ./deploy/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "127.0.0.1:${AITS_HTTP_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1/healthz 2>&1 | grep -q 'HTTP/1.1 404'"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+volumes:
+  pgdata: {}

@@ -28,7 +28,8 @@ from urllib.parse import unquote
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 DOC_MAP = Path("docs") / "README.md"
 DOC_MAP_SECTION = "目录"
-SKIP_DIRS = {".git", "node_modules", "vendor", ".idea", ".vscode"}
+SKIP_DIRS = {".git", "node_modules", "vendor", ".idea", ".vscode",
+             ".venv", ".pytest_cache", ".ruff_cache"}
 
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
