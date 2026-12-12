@@ -28,23 +28,27 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 
 **【已确认】** M01 使用 Compose 默认网络，暂不做网络隔离。
 
-**【已确认】** V1 起按[前后端分离](../adr/0004-frontend-backend-separation.md)扩展入口。Nginx 在同一域名下增加 `/api/`，反向代理到 `gateway` 的控制台 API。其余路径返回前端构建出的静态资源。M01 的 Nginx 只配置 `/v1/`。两条访问路径和各服务的文件位置见[代码目录指南](layout.md)。
+**【已确认】** V1 起按[前后端分离](../adr/0004-frontend-backend-separation.md)扩展入口。Nginx 在同一域名下增加 `/api/`，反向代理到 `gateway` 的控制台 API。其余路径返回前端构建出的静态资源。M01 的 Nginx 只代理 `/v1/`，其余路径由入口兜底处理。两条访问路径和各服务的文件位置见[代码目录指南](layout.md)。
 
 ## 验收环境
 
 [从仓库根目录启动](../../README.md#在-mac-上启动隔离验收)。入口位于 `acceptance/harness/compose.py`，支持 `preflight`、`up`、`restart`、`stop` 和 `down`。项目 `aits-acceptance` 仅在回环地址开放 18080（Nginx）、18081（网关）和 18082（假上游控制接口）。`down` 保留 `aits-acceptance_pgdata`。G6 会暂时下线该项目，用随机后缀的新项目创建全新卷，结束后只清理该次故障场景的资源并恢复原项目。
 
+`restart` 比对的是 Compose 服务配置哈希，不校验挂载文件的内容。修改 [Nginx 模板](../../deploy/nginx/default.conf.template)、主配置或上传脚本后，通过包装入口先 `down` 再 `up`，以便容器重新加载配置。验收前后的记录数比较要避开启动探测。
+
 **【已确认】** Compose profile 只能决定启动哪些服务，不能修改其他服务的环境变量，所以验收环境用单独的覆盖文件，而不是 profile：
 
 - 常规环境只用 `compose.yaml`，启动 `nginx`、`gateway`、`postgres` 和 `migrate`，上游配置来自 `.env`。
-- 验收环境用 `compose.yaml` 加 `compose.acceptance.yaml`，覆盖文件增加 `fake-upstream`，把 `gateway` 的上游地址和凭据固定为假上游的值，并缩短各项超时。验收使用独立的 Compose 项目名，例如 `-p aits-acceptance`，数据卷与常规环境隔离。
-- 项目名只隔离容器和数据卷，Compose 仍会默认读取项目目录下的 `.env` 做变量插值。所以验收用 `--env-file` 显式指定一份只含合成值的环境文件（入库，例如 `compose.acceptance.env`），常规的 `.env` 不参与。`compose.yaml` 本身必须能只靠这份合成文件完成插值。
-- 宿主 shell 里的环境变量优先于 `--env-file` 参与插值，所以包装入口以白名单方式运行 Compose：只把 `PATH`、`HOME`、`DOCKER_HOST` 这类运行 Docker 必需的变量传进去，其余变量一律不传。
+- 验收环境用 `compose.yaml` 加 `compose.acceptance.yaml`，覆盖文件增加 `fake-upstream`，把 `gateway` 的上游地址和凭据固定为假上游的值，并缩短各项超时。验收固定使用 `-p aits-acceptance`，数据卷与常规环境隔离。
+- 项目名只隔离容器和数据卷，Compose 仍会默认读取项目目录下的 `.env` 做变量插值。所以验收用 `--env-file` 显式指定一份只含合成值的环境文件（`compose.acceptance.env`，已入库），常规的 `.env` 不参与。`compose.yaml` 本身必须能只靠这份合成文件完成插值。
+- 宿主 shell 里的环境变量优先于 `--env-file` 参与插值。Mac 验收入口只继承 `PATH`、`HOME`，不传 `DOCKER_HOST`，使用本机 Docker Desktop 上下文。重启前逐一比对已有容器与渲染配置的哈希，不一致时拒绝重启。启动和重启后，通过 Nginx 探测 `/v1/acceptance-probe`，预期收到网关的 404 和请求标识，验收库会产生对应的拦截记录。
 - `compose.yaml` 中 `gateway` 的上游地址和凭据只通过 `environment` 的变量插值取得，不用 `env_file` 直接引用 `.env`。否则验收时即使换了插值文件，服务仍会读到真实凭据。
 - 验收脚本的所有 Compose 操作都通过同一个包装入口执行，包括启动、`exec` 查验和签发 Key、重启、停止和下线，固定项目名、两份配置文件和环境文件，避免手动拼命令时漏掉其中一项。
 - **启动前预检。** 包装入口先运行 `docker compose config`，在脚本内检查最终生效的配置，只输出检查结论，不打印配置内容：网关的上游地址指向 `fake-upstream`；数据卷属于验收项目；所有对宿主机暴露的端口只绑定 `127.0.0.1`。任何一项不满足就拒绝启动。
 - 验收报告记录 Compose 的版本。
 - 常规环境缺少上游地址或凭据时，网关启动即失败并给出明确的错误，不回落到默认值。
+
+G6 已有独立验收入口。下表中 D3a、D3b 和 D15 的特殊配置留给任务 07，尚未执行。
 
 **【建议】** 验收入口只接受预定义场景名，仍使用上述两份 Compose 文件和合成环境文件。由入口在内部选择该场景允许的值，每次切换后都重新预检最终配置。用例不能传入任意文件、地址、卷名或宿主环境变量。
 
@@ -56,7 +60,7 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 
 ## 配置与密钥
 
-任务 01 按上游名称读取环境变量。`primary` 对应 `AITS_UPSTREAM_PRIMARY_BASE_URL` 和 `AITS_UPSTREAM_PRIMARY_API_KEY`。名称以小写英文字母开头，只含小写英文字母、数字和下划线。数据库密码使用 `AITS_DB_PASSWORD`。常规环境使用 `.env.example` 中列出的字段。命令行健康检查只访问本机，迁移只需要数据库配置。
+[配置加载器](../../backend/internal/config/config.go)按上游名称读取环境变量。虽然 YAML 使用列表，M01 启动时只接受一个上游和一个模型。`primary` 对应 `AITS_UPSTREAM_PRIMARY_BASE_URL` 和 `AITS_UPSTREAM_PRIMARY_API_KEY`。名称以小写英文字母开头，只含小写英文字母、数字和下划线。数据库密码使用 `AITS_DB_PASSWORD`。常规环境使用 `.env.example` 中列出的字段。命令行健康检查只访问本机，迁移只需要数据库配置。
 
 - **【已确认】** 密钥留在获准的环境中，不进 Git（[AGENTS.md](../../AGENTS.md)）。仓库的 `.gitignore` 忽略 `.env` 和 `.env.*`，保留 `.env.example`。
 - **【已确认】** 非敏感配置放在仓库内的 YAML 文件，包括对外模型名到上游的映射、超时和日志级别。真实上游的地址、上游凭据和数据库密码都放在 `.env`，不写进入库的 YAML。环境变量的优先级高于 YAML。
@@ -67,7 +71,7 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 
 - **【已确认】** M01 提供一个本地测试访问 Key（[路线图](../roadmap.md)）。Key 的格式和摘要方式见[持久化](persistence.md#access_keys-访问-key)。
 - **【已确认】** 按[项目负责人 2026-12-12 的决定](../progress.md#访问-key-管理命令)，签发和撤销都用网关的本地管理命令，M01 不新增对外的 Key 管理接口。
-  - **签发**　`aits key create --name local-test --json` 在保存成功后返回新记录的 `id` 和访问 Key 明文。明文只显示一次，数据库仅保存 Key 的摘要和展示前缀。
+  - **签发**　`aits key create --name local-test --json` 在保存成功后返回新记录的 `id` 和字段 `key` 中的访问 Key 明文。明文只显示一次，数据库仅保存 Key 的摘要和展示前缀。
   - **撤销**　`aits key revoke <id>` 使用签发时返回的 `access_keys.id`，只撤销该记录。[`key_prefix` 不保证唯一](persistence.md#access_keys-访问-key)，只用于展示，不接受它作为撤销参数。
 - **【已确认】** 不在启动时从环境变量自动写入 Key。如果每次启动都重新写入，就验证不了“重启后已签发的 Key 仍可用”。
 
@@ -84,9 +88,13 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 - `proxy_read_timeout` 的取值约束见[转发链路的超时与期限](relay.md#超时与期限)。
 - 任务 01 设置 `proxy_connect_timeout 2s`。连接超时也会进入 Nginx 的 504 错误处理，模板按 `$upstream_connect_time` 是否已有数值区分。未建立连接返回 502，已经连接后等不到响应头才返回 504。实测见[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)。
 - `client_max_body_size 10m`，即 10 MiB，与网关的请求体上限一致。Nginx 默认只有 1 MB，长上下文的请求很容易超过。
-- Nginx 自己产生的错误用 `error_page` 返回 OpenAI 格式的 JSON 错误体，而不是默认的 HTML 页面，包括 408、413、502、503、504，状态和错误码见[规格](../features/request-relay/spec.md#nginx-返回的错误)。这类响应都不带 `x-request-id`。其中 408（客户端上传超过 `client_body_timeout`）、413 和连不上网关的 502，请求确定没有到达网关，不产生网关请求记录；读网关超时的 504 发生时，网关可能还没建记录，也可能已经建了；已建的记录按网关最先确定的结束原因写入终态，通常是网关看到连接断开后的客户端取消。504 同样带 `x-should-retry: false`。
+- Nginx 自产的 408、413、502、503、504 均返回不含 `x-request-id` 的 JSON，映射见[规格](../features/request-relay/spec.md#nginx-返回的错误)。413 和 5xx 由 `error_page` 处理。上传停顿、请求体超限和网关连接失败均不会产生网关记录。读网关超时的 504 带 `x-should-retry: false`，若网关已有记录，按最先确定的结束原因收尾。
 - 访问日志记录 `$upstream_http_x_request_id`，Nginx 日志就能和网关请求的记录对上。Nginx 不自行生成请求标识。
-- Nginx 在启动时解析 `gateway` 的地址。单独重建 `gateway` 容器后，地址可能变化，要同时重启 `nginx`。
+- 网关容器重建后地址可能变化。模板使用共享内存区和 Docker 内置 DNS 动态解析 `gateway`，解析缓存为 1 秒。错误日志级别为 `crit`，避免输出原始 URL。定位连接故障时先查访问日志中的状态码、上游请求标识和耗时。
+
+**任务 03 的上传超时实现。** 在验收镜像中，原生读体超时直接关闭连接，配置 `error_page 408` 时客户端仍然收不到响应。为返回约定的 JSON，[Nginx 主配置](../../deploy/nginx/nginx.conf)加载镜像自带的 HTTP njs 模块，[上传检查](../../deploy/nginx/upload.js)在访问阶段等待读体完成，按剩余时间安排检查，间隔最长 200 毫秒。上传有进展时重新计时。空闲达到 `AITS_NGINX_UPLOAD_IDLE_MS` 后返回 408，常规环境设为 60000 毫秒，验收为 2000 毫秒。原生 `client_body_timeout` 分别为 62 秒和 4 秒，为发送 JSON 留出余量，负责清理仍未完成上传的连接。改动这两个参数时应一起调整并运行 B13。该检查验证的是主动 408 响应，未证明原生超时本身能返回 JSON。阈值无效或读体失败且尚无响应时，脚本返回 503。
+
+`proxy_request_buffering on` 保证完整读体后才转给网关。njs 通过 [readRequestArrayBuffer](https://nginx.org/en/docs/njs/reference.html) 读取字节，不解析或重新编码 JSON。更换镜像时须核对 `ngx_http_js_module.so` 和读体接口可用，并复测大请求的内存占用及超时路径。验收只覆盖单机串行请求。
 
 **【待验证】** 客户端在 Mac 上断开后，连接关闭需要依次经过 Docker Desktop 的端口转发、Nginx 和网关，最后到达上游。不能只测单段就推断整条链路，要从端到端测量：客户端断开后，假上游在时限内观察到请求被取消。
 
@@ -108,6 +116,8 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
   - `docker compose restart`。它会去掉没有标记 `restart: true` 的 `depends_on` 关系，并且会重启已经退出的 `migrate` 容器（依据：Docker Compose `pkg/compose/restart.go`）。所以 `migrate` 和 `gateway` 对 `postgres`、`nginx` 对 `gateway` 的依赖都标记 `restart: true`，`migrate` 重复执行时没有待执行的迁移，直接成功退出。验收时检查 `migrate` 的退出状态。
   - `docker compose down` 后再 `docker compose up -d`，走完整的迁移和启动顺序。`down -v` 会删除数据卷，不算正常重启。
 - **【已确认】** 反过来，`restart: true` 也意味着用 Compose 重启 `postgres` 时会连带重启 `gateway`。需要“只中断数据库、网关保持运行”的验收场景，直接用 Docker 命令操作数据库容器，绕过 Compose 的依赖处理：先 `docker stop` 停住数据库容器，在脚本控制的中断窗口内发请求，再 `docker start` 恢复。`docker restart` 可能在测试请求到达前就恢复完毕，无法稳定观察中断。验收断言网关容器没有重启。
+当前已实现的停止步骤和后续两阶段停止目标见[进程生命周期](backend.md#进程生命周期)。
+
 - **【已确认】** 网关收到 `SIGTERM` 后停止接收新请求，在排空时限内等待在途请求结束。超时仍未结束的请求被取消，结束原因记为 `gateway_interrupted`，已经收到的有效用量照常入库，规则见[持久化](persistence.md#写入时机)。
 - **【已确认】** Compose 的 `stop_grace_period` 要同时满足两条约束。按[两阶段停止](backend.md#进程生命周期)和[任务 12](../features/request-relay/issues/12-restart-and-shutdown.md)，它必须大于排空时限与取消后等待上限之和。它还须不小于排空时限、终态写库预算与 2 秒之和。取消后可能还要写出错误帧并回收资源，只算写库时间会低估等待上限。
 - M01 不做备份和恢复，首次共享部署前在运维文档里确定。

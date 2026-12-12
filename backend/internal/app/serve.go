@@ -10,7 +10,9 @@ import (
 	"github.com/bojinyuan00/aits/backend/internal/config"
 	"github.com/bojinyuan00/aits/backend/internal/httpserver"
 	"github.com/bojinyuan00/aits/backend/internal/migrations"
+	"github.com/bojinyuan00/aits/backend/internal/relay"
 	"github.com/bojinyuan00/aits/backend/internal/store"
+	"github.com/bojinyuan00/aits/backend/internal/upstream"
 )
 
 func Serve(ctx context.Context, dsn string, cfg config.Config) error {
@@ -41,13 +43,16 @@ func Serve(ctx context.Context, dsn string, cfg config.Config) error {
 		err = db.Sweep(sweep)
 		cancel()
 		if err != nil {
-			return errors.New("startup sweep failed")
+			return err
 		}
 	}
 	var stopping atomic.Bool
+	target := cfg.Upstreams[0]
+	client := upstream.New(target.BaseURL, target.Credential, cfg.UpstreamDialTimeout, cfg.TLSHandshakeTimeout)
+	defer client.Close()
 	handler := httpserver.Router(func(request context.Context) bool {
 		return !stopping.Load() && check(request) && !stopping.Load()
-	})
+	}, relay.New(cfg, db, client, log), log)
 	srv := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()

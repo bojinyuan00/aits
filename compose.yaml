@@ -38,6 +38,15 @@ services:
       AITS_UPSTREAM_PRIMARY_BASE_URL: ${AITS_UPSTREAM_PRIMARY_BASE_URL:-}
       AITS_UPSTREAM_PRIMARY_API_KEY: ${AITS_UPSTREAM_PRIMARY_API_KEY:-}
       AITS_DB_OP_TIMEOUT:
+      AITS_REQUEST_BODY_READ_TIMEOUT:
+      AITS_UPSTREAM_DIAL_TIMEOUT:
+      AITS_UPSTREAM_TLS_HANDSHAKE_TIMEOUT:
+      AITS_STREAM_HEADER_TIMEOUT:
+      AITS_STREAM_IDLE_TIMEOUT:
+      AITS_STREAM_MAX_DURATION:
+      AITS_NON_STREAM_TIMEOUT:
+      AITS_CLIENT_WRITE_TIMEOUT:
+      AITS_FINAL_WRITE_BUDGET:
       AITS_LOG_LEVEL:
       AITS_STARTUP_SWEEP:
     depends_on:
@@ -62,8 +71,12 @@ services:
     environment:
       NGINX_ENVSUBST_FILTER: ^AITS_NGINX_
       AITS_NGINX_PROXY_READ_TIMEOUT: 120s
+      AITS_NGINX_UPLOAD_IDLE_MS: "60000"
+      AITS_NGINX_CLIENT_BODY_TIMEOUT: 62s
     volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/nginx/upload.js:/etc/nginx/upload.js:ro
     ports:
       - "127.0.0.1:${AITS_HTTP_PORT:-8080}:80"
     healthcheck:

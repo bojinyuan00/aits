@@ -1,15 +1,21 @@
 # 转发链路
 
-> 状态：M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，尚未实施。本文按主题持续维护，记录网关转发一次网关请求的内部实现约束。客户端看得到的行为，包括错误体、错误帧、错误映射和验收场景，以 [request-relay 规格](../features/request-relay/spec.md)为准。部署拓扑见[运行环境](runtime.md)，记录方式见[持久化](persistence.md)。状态标注约定见 [AGENTS.md](../../AGENTS.md)。
+> 状态：M01 的设计已于 2026-12-11 随 [request-relay 规格](../features/request-relay/spec.md#已确认的决定)审阅确认，正在分任务实施，当前进度见[进度页](../progress.md)。本文按主题持续维护，记录网关转发一次网关请求的内部实现约束。客户端看得到的行为，包括错误体、错误帧、错误映射和验收场景，以 [request-relay 规格](../features/request-relay/spec.md)为准。部署拓扑见[运行环境](runtime.md)，记录方式见[持久化](persistence.md)。状态标注约定见 [AGENTS.md](../../AGENTS.md)。
 
 本文的 Go 行为按 Go 1.27.5 标准库源码核对（版本选择见 [AGENTS.md 技术约定](../../AGENTS.md#技术约定)）。
+
+## 任务 04 时的实现范围
+
+- [转发入口](../../backend/internal/relay/forward.go)已区分非流式和 SSE，检查 200、媒体类型和内容编码。上游非 2xx 中，408 映射为 504，其余暂按 502 返回，当前直接关闭错误响应体。[任务 06](../features/request-relay/issues/06-upstream-http-errors.md)负责补全错误映射、`Retry-After` 和受限错误体读取。非流式解压后响应暂限 1 MiB。
+- [流式处理](../../backend/internal/relay/stream.go)已接入响应头、空闲和总时长计时器。完整超时、流中故障、取消传播和单次调用防护仍需按[任务 07–10](layout.md#按任务找代码)逐项验收。提交前取消时的连接处理见[写出与恢复](backend.md#入口请求标识与写出)。
+- 下文记录完整的 M01 设计要求。已执行的场景和实测数字见[任务 04](../features/request-relay/issues/04-stream-relay.md#实施与验证)。
 
 ## 处理顺序
 
 **【已确认】** 前一步失败就不再执行后面的步骤，错误码见[规格的错误映射](../features/request-relay/spec.md#网关返回的错误)。
 
 1. **路由、方法和媒体类型。** 路径不存在返回 404，方法不对返回 405 并带 `Allow`，请求的 `Content-Type` 解析后不是 `application/json` 返回 415。这几类在 `/v1/` 下由网关返回，也记为已拦截的网关请求。
-2. **鉴权。** 按[持久化](persistence.md#写入时机)的规则查访问 Key，查询受 `db_op_timeout` 约束。网关先鉴权，再读取和解析请求体，不为未授权的请求做这些工作。经过 Nginx 时，请求体已由 Nginx 先完整缓冲（`proxy_request_buffering` 默认开启），客户端上传过慢由 Nginx 的 `client_body_timeout` 处理。
+2. **鉴权。** 按[持久化](persistence.md#写入时机)的规则查访问 Key，查询受 `db_op_timeout` 约束。网关先鉴权，再读取和解析请求体，不为未授权的请求做这些工作。经过 Nginx 时，请求体已由 Nginx 先完整缓冲（`proxy_request_buffering on`），客户端上传停顿由 [Nginx 的上传检查](runtime.md#nginx-代理)处理。
 3. **读取请求体。** 用 `http.MaxBytesReader` 限制为 10 MiB，与 Nginx 的 `client_max_body_size 10m` 一致（见[运行环境](runtime.md#nginx-代理)）。读取设单独期限 `request_body_read_timeout`，用 `http.ResponseController.SetReadDeadline` 实现。经过 Nginx 时，客户端上传停顿由 Nginx 判定，这个期限约束的是 Nginx 到网关这一跳；直连网关时它直接约束客户端。必须读到结尾：Go 的 HTTP/1.1 服务端在请求体读完后，才在后台监测客户端断开。
 4. **解析和校验。** 顶层必须是 JSON 对象；`model` 是非空字符串；`stream` 缺省为 `false`，出现时必须是布尔值；`messages` 是非空数组，元素内容不校验。`model` 或 `stream` 在顶层重复出现时返回 400，避免网关和上游对同一请求理解不同。其他顶层键重复时不拒绝，统一取最后一个值，`messages` 也按最后一个值校验。校验和下一步改写用同一次解析的结果，保证网关校验过的值就是转发出去的值。然后检查对外模型是否开放。
 5. **改写请求体。** 顶层解析成 `map[string]json.RawMessage`，只把 `model` 换成上游模型名，其余字段保留 JSON 值，包括网关不认识的扩展字段。重复的顶层键只剩最后一个。重新编码后，键的顺序和空白可能变化，值不变。不要反序列化成结构体再序列化，否则会丢字段。改写放在写库之前，写入处理中记录之后到发出上游请求之间就只剩构造请求这一步。
@@ -22,7 +28,7 @@
 
 - **发往上游**：应用只主动设置 `Content-Type: application/json`、`Accept`（流式为 `text/event-stream`）、`Authorization: Bearer <上游凭据>` 和固定的 `User-Agent`。`Host`、`Content-Length` 等由 Go 的 HTTP 层生成。客户端的 `Authorization`、`Cookie`、`Accept-Encoding`、`Idempotency-Key`、`X-Idempotency-Key` 和逐跳头一律不转发。
 - **压缩**：不手动设置 `Accept-Encoding`。这样 Go 的 `http.Transport` 会自行请求 gzip 并透明解压（`transport.go` 中 `requestedGzip` 的处理）。手动设置后就不再自动解压。上游返回网关没有请求的其他编码时，按上游响应不符合协议处理。
-- **返回客户端**：应用自己设置的响应头只有 AITS 的 `x-request-id`、`Content-Type`、SSE 的 `Cache-Control: no-cache`，以及[规格](../features/request-relay/spec.md#重试相关的响应头)中规定的 `Retry-After`、`x-should-retry`、401 的 `WWW-Authenticate: Bearer` 和 405 的 `Allow`。`Date`、`Transfer-Encoding` 这类协议头由 HTTP 层生成。SSE 响应另带 `X-Accel-Buffering: no`，它是给 Nginx 的控制头，Nginx 默认不把 `X-Accel-*` 转给客户端（`proxy_hide_header` 的默认行为）。上游的响应头一律不转发，上游自己的请求标识只写入数据库。
+- **返回客户端**：应用设置的业务响应头有 AITS 的 `x-request-id`、`Content-Type`、SSE 的 `Cache-Control: no-cache`，以及[规格](../features/request-relay/spec.md#重试相关的响应头)中规定的 `Retry-After`、`x-should-retry`、401 的 `WWW-Authenticate: Bearer` 和 405 的 `Allow`。`Date`、`Transfer-Encoding` 这类协议头由 HTTP 层生成。SSE 响应另带 `X-Accel-Buffering: no`，它是给 Nginx 的控制头，Nginx 默认不把 `X-Accel-*` 转给客户端（`proxy_hide_header` 的默认行为）。不直接复制上游的响应头，上游自己的请求标识只写入数据库。对于尚未读完请求体的 HTTP/1.1 拦截，网关另设 `Connection: close`，避免复用该连接。
 - **响应中的 `model` 字段**：M01 原样返回上游模型名，不改写成对外模型名【已确认】。V1 前再决定是否改写。
 - **【建议】** 从上游响应头 `x-request-id` 取值写入 `upstream_request_id`。缺失、空值或多个同名值时留空。该值仅供内部对账，客户端响应和查验命令始终使用 AITS 自己的请求标识。
 
@@ -47,7 +53,9 @@
 
 ## 超时与期限
 
-**【已确认】** 以下各项都可配置。默认值在实测真实上游后确定，验收配置把它们缩短到秒级。
+**【已确认】** M01 目标是以下各项均可配置。最终默认值在实测真实上游后确定。
+
+现有取值见[网关配置](../../backend/configs/aits.yaml)、[常规 Compose](../../compose.yaml) 和[隔离验收覆盖](../../compose.acceptance.yaml)。验收时流式响应头、空闲、总时长分别为 5、6、45 秒，单次写出为 2 秒，终态写库为 500 毫秒。Nginx 读超时常规为 120 秒、验收为 30 秒。`error_body_read_timeout` 尚未加入配置，补齐后需按下方公式重新核算两套参数。
 
 | 名称 | 起点 | 终点 | 实现方式 |
 | --- | --- | --- | --- |
@@ -75,7 +83,7 @@
 
 **Go 服务端。** `http.Server` 设置秒级的 `ReadHeaderTimeout` 和 `IdleTimeout`。`WriteTimeout` 设为 0，否则长时间的 SSE 会被截断；写出的期限改由 `client_write_timeout` 按次控制，慢客户端不会无限拖住网关。
 
-**写出失败要能观察到【待验证】。** 判断“网关完整写出了响应”和“写给客户端失败”都依赖写出错误。Gin 的 `ResponseWriter.Flush` 不返回错误；`http.ResponseController.Flush` 遇到只实现了 `http.Flusher` 的包装器时直接返回 `nil`（Go 1.27.5 `responsecontroller.go`）。实现时要拿到能报告错误的写出路径，不能只凭 `Write` 不报错就认定写出成功，数据可能在 Flush 时才失败。写出适配器由 `httpserver` 提供，要求见[后端代码结构与工程约定](backend.md#入口请求标识与写出)。验收时用慢客户端和提前断开的客户端确认写出失败确实能被检测到。
+**写出失败的观察。** 判断“网关完整写出了响应”和“写给客户端失败”都依赖写出错误。Gin 的 `ResponseWriter.Flush` 不返回错误；`http.ResponseController.Flush` 遇到只实现了 `http.Flusher` 的包装器时直接返回 `nil`（Go 1.27.5 `responsecontroller.go`）。实现时要拿到能报告错误的写出路径，不能只凭 `Write` 不报错就认定写出成功，数据可能在 Flush 时才失败。写出适配器由 `httpserver` 提供，要求见[后端代码结构与工程约定](backend.md#入口请求标识与写出)。[任务 04](../features/request-relay/issues/04-stream-relay.md#实施与验证)在真实连接上从 Write 观察到断开和写超时，汇总日志用 `write_stage` 和 `write_failure` 区分失败阶段与分类。本轮没有单独触发 Flush 失败。
 
 ## 流式响应
 
@@ -83,7 +91,7 @@
 
 - **提交条件。** 上游状态码是 200，且 `Content-Type` 用 `mime.ParseMediaType` 解析后是 `text/event-stream`（大小写不敏感，允许参数），才向客户端发送 200、`x-request-id` 和防缓冲头，并立即 Flush。其他 2xx，例如 201、204、206，按上游响应不符合协议处理。非 2xx 按错误映射返回。错误响应体只在 `error_body_read_timeout` 内读取至多 64 KiB，从中提取有界、非敏感的元数据写入日志（例如上游错误对象的 `type` 和 `code`），不记录原始响应体，然后关闭。慢速或超长的错误响应体不会改变已经确定的错误分类。
 - **分工。** `relay` 负责读取和关闭上游响应体，逐段把字节交给 `sse`，在读取结束或出错时通知它。`sse` 只做校验和分帧，返回可转发的内容、结束原因和用量。计时、取消、写出及写库由 `relay` 负责。它根据第一个结束原因统一写出至多一个错误帧，帧中带 AITS 的 `x-request-id`。
-- **逐行校验。** `sse` 跨批次拼接不完整的行，识别 LF、CRLF 和 CR，包括 CR 与 LF 分两次到达的情况。单行和单个事件都设上限（建议都是 1 MiB）。**每一行先检查是否为合法 UTF-8**，包括注释行和字段行，不合法就按坏事件处理。
+- **逐行校验。** `sse` 跨批次拼接不完整的行，识别 LF、CRLF 和 CR，包括 CR 与 LF 分两次到达的情况。单行和单个事件都设上限（任务 04 暂用 1 MiB，最终值待验证）。当前实现按 UTF-8 字节计，不含行尾和分隔空行。事件内的注释和未知字段计入事件总数。**每一行先检查是否为合法 UTF-8**，包括注释行和字段行，不合法就按坏事件处理。
 - **按事件分帧。** 空行表示一个事件结束。**事件完整后才写给客户端**，半个事件不写出。否则上游截断后补发的错误帧会和半个事件拼在一起，SDK 会先报 JSON 解码错误。
 - **只转发数据。** 写给客户端的正常事件只有 `data:` 行加事件分隔的空行；`event` 字段只用于识别上游错误，不转发；`id:`、`retry:` 和未知字段一律丢弃。原因：
   - openai-python 3.66.0 的解码器（`_streaming.py` 的 `SSEDecoder.decode`）会一直记住最近一次的 `id:`，之后每遇到一个空行都会产出一个数据为空的事件，迭代时对空字符串做 JSON 解码就会报错。
@@ -93,7 +101,7 @@
   1. 任一行不是合法 UTF-8，或行、事件超过上限：坏事件，结束原因 `invalid_response`。
   2. `event` 字段是 `error`，不论有没有数据、数据是什么：上游流内错误，结束原因 `stream_interrupted`，错误码 `upstream_error`。
   3. 没有 `data:` 行：整个事件丢弃，不转发，继续读下一个事件。
-  4. 数据正好是 `[DONE]`：转发，正常结束，然后关闭上游连接，之后的数据不再处理。
+  4. 数据正好是 `[DONE]` 时不再读取后续数据。当前实现先取消上游读取，再向客户端写出 `[DONE]` 并 Flush。若写出失败，上游尝试仍记为已完成，网关请求按写出失败收尾。
   5. 数据不是合法 JSON 或不是对象：坏事件，结束原因 `invalid_response`。
   6. 数据是 JSON 对象且 `error` 字段为真值：上游流内错误，同第 2 条。
   7. 其他事件：提取用量（规则见[持久化](persistence.md#用量提取规则)），转发，Flush。

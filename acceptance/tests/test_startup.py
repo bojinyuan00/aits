@@ -7,14 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from harness.compose import Compose, validate
-
-
-@pytest.fixture(scope="module")
-def stack():
-    normal = Compose()
-    normal.up()
-    return normal
+from harness.compose import Compose, SCHEMA_VERSION, validate
 
 
 def get(port, path, timeout=3):
@@ -38,6 +31,7 @@ def test_preflight(monkeypatch):
         (services["gateway"]["environment"], "AITS_UPSTREAM_PRIMARY_BASE_URL", "http://fake-upstream.invalid"),
         (services["nginx"]["ports"][0], "host_ip", "0.0.0.0"),
         (config["volumes"]["pgdata"], "name", "wrong_pgdata"),
+        (config["networks"]["default"], "name", "other_default"),
         (services["postgres"]["volumes"][0], "type", "bind"),
     ]:
         original = target[key]
@@ -52,8 +46,9 @@ def check_ready(stack):
     stack.execute("gateway", "aits", "healthcheck")
     assert get(18081, "/healthz")[0] == 204
     assert get(18080, "/healthz")[0] == 404
+    assert get(18080, "/v1/acceptance-probe")[0] == 404
     assert get(18082, "/healthz")[0] == 200
-    assert stack.query("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == "1"
+    assert stack.query("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == str(SCHEMA_VERSION)
     assert stack.query("""
         SELECT count(*) FROM information_schema.tables WHERE table_schema='public'
         AND table_name IN ('access_keys','gateway_requests','upstream_attempts')
@@ -64,6 +59,9 @@ def test_services(stack):
     check_ready(stack)
     settings = stack.execute("nginx", "nginx", "-T").stdout
     assert "proxy_read_timeout 30s;" in settings
+    assert "client_max_body_size 10m;" in settings
+    assert "client_body_timeout 4s;" in settings
+    assert "set $upload_idle_ms 2000;" in settings
     assert "$upstream_http_x_request_id" in settings
     calls = json.loads(get(18082, "/calls")[1])["calls"]
     stack.execute("fake-upstream", "wget", "-qO-", "http://127.0.0.1:8081/v1/test", check=False)
@@ -103,12 +101,7 @@ def test_unknown_yaml_field(stack):
 
 def test_shutdown_and_sweep(stack):
     request_id = "req_" + str(uuid4())
-    stack.stop("gateway")
     try:
-        gateway = stack.states()["gateway"]
-        assert gateway["State"] == "exited" and gateway["ExitCode"] == 0
-        status, body = get(18080, "/v1/chat/completions", timeout=10)
-        assert status == 502 and json.loads(body)["error"]["code"] == "gateway_unavailable"
         stack.query(f"""
             WITH interrupted AS (
                 INSERT INTO gateway_requests(request_id, endpoint, status, started_at)
@@ -118,9 +111,34 @@ def test_shutdown_and_sweep(stack):
                 upstream_model, outcome, started_at, usage_status)
             SELECT id, 1, 'primary', 'text', 'in_progress', now(), 'pending' FROM interrupted
         """)
+        lookup = ("aits", "request", "show", "--json", "--wait", "100ms", request_id)
+        pending = stack.execute("gateway", *lookup, check=False)
+        assert pending.returncode == 3
+        snapshot = json.loads(pending.stdout)
+        assert snapshot["status"] == "in_progress" and snapshot["finished_at"] is None
+        assert snapshot["attempts"][0]["usage_status"] == "pending"
+        # 只改变本例合成记录。试启动必须在监听前因两表不一致而失败。
+        try:
+            stack.query(f"""
+                UPDATE gateway_requests SET status='failed', finished_at=now()
+                WHERE request_id='{request_id}'
+            """)
+            probe = stack.execute("gateway", "aits", "serve", check=False, timeout=12)
+            assert probe.returncode != 0 and "inconsistent unfinished records" in probe.stdout
+        finally:
+            stack.query(f"""
+                UPDATE gateway_requests SET status='in_progress', finished_at=NULL
+                WHERE request_id='{request_id}'
+            """)
+        stack.stop("gateway")
+        gateway = stack.states()["gateway"]
+        assert gateway["State"] == "exited" and gateway["ExitCode"] == 0
+        status, body = get(18080, "/v1/chat/completions", timeout=10)
+        assert status == 502 and json.loads(body)["error"]["code"] == "gateway_unavailable"
     finally:
         stack.up(build=False)
     check_ready(stack)
+    assert json.loads(stack.execute("gateway", *lookup).stdout)["error_code"] == "gateway_interrupted"
     assert stack.query(f"""
         SELECT status, error_code, outcome, usage_status, total_tokens IS NULL,
             r.finished_at IS NOT NULL, a.finished_at IS NOT NULL
@@ -138,9 +156,9 @@ def test_g6_failed_migration(stack):
         states = failing.states()
         assert states["migrate"]["State"] == "exited"
         assert states["migrate"]["ExitCode"] != 0
-        assert "migration failed at version 2" in failing.logs("migrate")
+        assert f"migration failed at version {SCHEMA_VERSION + 1}" in failing.logs("migrate")
         assert states.get("gateway", {}).get("State") in (None, "created")
-        assert failing.query("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == "1"
+        assert failing.query("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == str(SCHEMA_VERSION)
         assert failing.query("SELECT to_regclass('public.must_roll_back') IS NULL") == "t"
     finally:
         try:

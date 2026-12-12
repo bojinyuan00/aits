@@ -12,10 +12,11 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := cli.Run(ctx, os.Args[1:])
+	code, err := cli.Execute(ctx, os.Args[1:])
 	stop()
 	if err != nil {
 		slog.New(slog.NewJSONHandler(os.Stdout, nil)).Error("command failed", "reason", err.Error())
-		os.Exit(1)
+		code = 1
 	}
+	os.Exit(code)
 }

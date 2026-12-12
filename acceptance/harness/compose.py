@@ -8,11 +8,14 @@ import shutil
 import subprocess
 import tempfile
 import time
+from http.client import HTTPConnection, HTTPException
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "aits-acceptance"
 PORTS = {"nginx": (18080, 80), "gateway": (18081, 8080), "fake-upstream": (18082, 9090)}
+MIGRATIONS = ROOT / "backend/internal/migrations"
+SCHEMA_VERSION = max(int(path.name.split("_")[0]) for path in MIGRATIONS.glob("*.sql"))
 
 
 def docker(*args, check=True, timeout=120):
@@ -40,6 +43,9 @@ def validate(config, project):
     services = config["services"]
     require(config["name"] == project and set(services) == {*PORTS, "postgres", "migrate"},
             "验收项目或服务不符")
+    networks = config["networks"]
+    require(set(networks) == {"default"} and not networks["default"].get("external")
+            and networks["default"]["name"] == f"{project}_default", "验收网络不符")
     env = services["gateway"]["environment"]
     require(env["AITS_UPSTREAM_PRIMARY_BASE_URL"] == "http://fake-upstream:8081/v1"
             and env["AITS_UPSTREAM_PRIMARY_API_KEY"] == "synthetic-only",
@@ -59,7 +65,8 @@ def validate(config, project):
             "数据库挂载不符")
     for name, service in services.items():
         ports = service.get("ports", [])
-        require(not service.get("network_mode") and len(ports) == int(name in PORTS),
+        require(not any(service.get(key) for key in ("network_mode", "extra_hosts", "dns"))
+                and service.get("networks") == {"default": None} and len(ports) == int(name in PORTS),
                 "验收端口或网络模式不符")
         for port in ports:
             require(port.get("host_ip") == "127.0.0.1"
@@ -101,6 +108,19 @@ class Compose:
         lines = self._run("ps", "--all", "--format", "json").stdout.splitlines()
         return {row["Service"]: row for row in map(json.loads, lines)}
 
+    def _through_nginx(self):
+        # 仅在环境切换时做一次端到端探测，避免定期健康检查产生网关请求。
+        conn = HTTPConnection("127.0.0.1", PORTS["nginx"][0], timeout=3)
+        try:
+            conn.request("GET", "/v1/acceptance-probe")
+            response = conn.getresponse()
+            response.read()
+            return response.status == 404 and response.getheader("x-request-id", "").startswith("req_")
+        except (OSError, HTTPException):
+            return False
+        finally:
+            conn.close()
+
     def wait_ready(self):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -108,7 +128,7 @@ class Compose:
             if (all(states.get(s, {}).get("Health") == "healthy"
                     for s in ("nginx", "gateway", "fake-upstream", "postgres"))
                     and states.get("migrate", {}).get("State") == "exited"
-                    and states["migrate"]["ExitCode"] == 0):
+                    and states["migrate"]["ExitCode"] == 0 and self._through_nginx()):
                 return
             time.sleep(0.5)
         raise RuntimeError("验收环境未如期就绪")
@@ -123,6 +143,15 @@ class Compose:
 
     def restart(self):
         self.preflight()
+        # restart 会沿用旧容器。逐一核对所有实例，不能只检查渲染结果。
+        expected = dict(line.split() for line in self._run("config", "--hash", "*").stdout.splitlines())
+        rows = self._run("ps", "--all", "--format", "json").stdout.splitlines()
+        for row in map(json.loads, rows):
+            service = row["Service"]
+            digest = expected.pop(service, None)
+            require(digest and f"com.docker.compose.config-hash={digest}" in row["Labels"].split(","),
+                    "验收容器配置不符，请用 up 重建")
+        require(not expected, "验收容器不全，请先执行 up")
         self._run("restart")
         self.wait_ready()
 
@@ -151,7 +180,8 @@ class Compose:
                 shutil.copytree(ROOT / "backend" / name, Path(tmp) / name)
             for name in ("go.mod", "go.sum", ".dockerignore", "Dockerfile"):
                 shutil.copy(ROOT / "backend" / name, tmp)
-            shutil.copy(ROOT / "acceptance/fixtures/00002_fail.sql", Path(tmp) / "internal/migrations")
+            destination = Path(tmp) / "internal/migrations" / f"{SCHEMA_VERSION + 1:05d}_fail.sql"
+            shutil.copy(ROOT / "acceptance/fixtures/fail.sql", destination)
             docker("build", "--target", "gateway", "-t", self.project + "-gateway:local", tmp, timeout=900)
         docker("image", "tag", PROJECT + "-fake-upstream:local", self.project + "-fake-upstream:local")
         self.preflight()

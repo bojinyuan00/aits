@@ -9,7 +9,7 @@ import (
 	"github.com/bojinyuan00/aits/backend/internal/config"
 )
 
-func Run(ctx context.Context, args []string) error {
+func runService(ctx context.Context, args []string) error {
 	switch {
 	case slices.Equal(args, []string{"healthcheck"}):
 		return app.Healthcheck(ctx)

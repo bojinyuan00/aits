@@ -19,7 +19,7 @@
   - [`AGENTS.md`](../AGENTS.md)：协作规则，包括工作流程、状态标注、文档维护规则、技术约定和保密要求。人和 AI 智能体都遵守
   - [`GLOSSARY.md`](../GLOSSARY.md)：术语表，业务名词的唯一定义
   - **`.cursor/rules/`** Cursor 规则，是正式文档的摘要，与正式文档不一致时以正式文档为准
-    - [`go-backend.mdc`](../.cursor/rules/go-backend.mdc)：后端规则摘要，匹配 `backend/**/*.go`，自动加载待任务 01 验证
+    - [`go-backend.mdc`](../.cursor/rules/go-backend.mdc)：后端规则摘要，匹配 `backend/**/*.go`，任务 01 已核对匹配模式，编辑器自动加载仍待验证
   - **`backend/`、`acceptance/`、`deploy/`** 已有工程骨架，`frontend/` 留到 V1，详见下文的 `architecture/layout.md`
   - **`docs/`** 正式文档
     - [`README.md`](README.md)：文档地图，即本页

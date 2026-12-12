@@ -1,5 +1,14 @@
 log_level: info
 db_op_timeout: 3s
+request_body_read_timeout: 10s
+upstream_dial_timeout: 5s
+upstream_tls_handshake_timeout: 8s
+stream_header_timeout: 60s
+stream_idle_timeout: 60s
+stream_max_duration: 10m
+non_stream_timeout: 80s
+client_write_timeout: 5s
+final_write_budget: 500ms
 startup_sweep: true
 upstreams:
   - name: primary

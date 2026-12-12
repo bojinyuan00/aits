@@ -38,7 +38,7 @@
 | `request_id` | `TEXT NOT NULL UNIQUE` | AITS 的 `x-request-id`，格式为 `req_` 加 UUIDv7，在网关内生成 |
 | `endpoint` | `TEXT NOT NULL` | 客户端请求的路径，不含查询串，超过 256 字符时截断。M01 正常转发的只有 `/v1/chat/completions`；路径不存在或方法不对而被拦截时，记录实际请求的路径。以后增加接口时无需回填 |
 | `access_key_id` | `BIGINT NULL`，外键 | 鉴权失败时为空 |
-| `model` | `TEXT NULL` | 客户端请求的对外模型名，解析失败时为空 |
+| `model` | `TEXT NULL` | 客户端请求的对外模型名，解析失败时为空。PostgreSQL 文本不能保存 NUL，记录时替换为 U+FFFD，模型匹配使用原值 |
 | `is_stream` | `BOOLEAN NULL` | 是否流式，请求体解析失败时为空 |
 | `status` | `TEXT NOT NULL` | 见状态枚举 |
 | `error_code` | `TEXT NULL` | 失败、取消或拦截的原因，见状态枚举 |
@@ -60,7 +60,7 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 | `upstream_request_id` | `TEXT NULL`，最长 256 字符 | 上游返回的请求标识，便于对账，超长时截断。取值见[响应头处理](relay.md#请求头)，不列入本地查验输出 |
 | `status_code` | `SMALLINT NULL` | 上游返回的 HTTP 状态码，未收到响应时为空 |
 | `outcome` | `TEXT NOT NULL` | 见状态枚举 |
-| `started_at`、`response_header_at`、`first_event_at`、`finished_at` | `TIMESTAMPTZ`，除 `started_at` 外可空 | 各阶段时间，用于排查首段延迟和超时。`started_at` 是记录创建时间，不代表请求已到达上游 |
+| `started_at`、`response_header_at`、`first_event_at`、`finished_at` | `TIMESTAMPTZ`，除 `started_at` 外可空 | `started_at` 是记录创建时间。`response_header_at` 在收到上游响应头后记录。`first_event_at` 在准备写出首个正常数据事件时记录，排除独立注释和 `[DONE]`，不表示客户端已收到首段 |
 | `usage_status` | `TEXT NOT NULL` | 见状态枚举 |
 | `prompt_tokens`、`completion_tokens`、`total_tokens` | `BIGINT NULL`，`CHECK (>= 0)` | 上游报告的数值。`NULL` 表示未报告，`0` 表示上游报告为 0 |
 | `usage_detail` | `JSONB NULL` | 最后一份有效用量中允许保存的数值细项，规则见用量提取规则 |
@@ -136,6 +136,10 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 
 ## 写入时机
 
+**截至 04。** [store](../../backend/internal/store/requests.go)已经实现拒绝记录、双表预写、一次终态事务和单条 SQL 快照查验。终态先更新尝试，再更新请求，任一步未命中恰好一行都回滚。[收尾入口](../../backend/internal/relay/finish.go)给这次事务独立预算，失败记 ERROR。下文第 4 条的重试、提交结果不明时的读回和故障验收属于[任务 11](../features/request-relay/issues/11-db-faults-and-final-write.md)，第 7 条的排空超时处理属于[任务 12](../features/request-relay/issues/12-restart-and-shutdown.md)。
+
+[启动清扫](../../backend/internal/store/store.go)在同一条 SQL 中比较清扫的请求数、尝试数与更新前全部在途尝试数。数量不一致时回滚并拒绝启动，包括请求已结束而尝试仍在处理的情形。
+
 **【已确认】**
 
 1. **鉴权查库失败。** 数据库不可用或查询超过 `db_op_timeout` 时返回 503 `service_unavailable`，不能误报为 401。这种情况写不了记录，只记结构化错误日志。
@@ -157,9 +161,9 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 ## 访问层与迁移
 
 - **【已确认】** 使用 GORM，配 pgx 驱动（[ADR-0003](../adr/0003-gorm-data-access.md)）。使用规则见 [AGENTS.md 技术约定](../../AGENTS.md#技术约定)：不使用 `AutoMigrate`，可空列用指针，更新时显式指定列，`NULL` 与 `0` 的读写有测试覆盖。终态写入用显式 SQL，便于写清条件更新。
-- **【已确认】** 迁移工具用 goose，版本与 Go 1.27 兼容，例如 v3.29.x（它要求 Go 1.26 及以上）。迁移用编号的 SQL 文件管理，与代码一起入库，嵌入网关二进制，作为 `aits migrate up` 子命令，由一次性的 `migrate` 服务执行，不在网关启动时自动迁移。
+- **【已确认】** 迁移工具用 goose，版本与 Go 1.27 兼容，[go.mod](../../backend/go.mod) 锁定 v3.30.2。迁移用编号的 SQL 文件管理，与代码一起入库，嵌入网关二进制，作为 `aits migrate up` 子命令，由一次性的 `migrate` 服务执行，不在网关启动时自动迁移。
 - **【已确认】** 每个迁移文件都在事务中执行，变更和版本记录一起提交或一起回滚；M01 不使用 `NO TRANSACTION` 迁移。启用 goose 的 PostgreSQL 会话锁（`lock.NewPostgresSessionLocker`），同一时间只有一个迁移进程执行。迁移失败时修正迁移文件后重新执行 `up`。
-- **【已确认】** PostgreSQL 锁定主版本，例如 18。M01 连接池保持较小的上限，具体值按并发验收确认。
+- **【已确认】** PostgreSQL 锁定主版本 18。[连接池](../../backend/internal/app/database.go)当前最多打开 8 个连接、保留 2 个空闲连接。并发下是否合适仍【待验证】。
 
 ## 数据保留与隐私
 
@@ -171,6 +175,8 @@ AITS 始终自己生成 `x-request-id`，不采用客户端传入的值，避免
 - M01 不做过期清理。
 
 ## 查验输出
+
+任务 02 的 `aits request show --json [--wait 2s] <x-request-id>` 输出中，网关请求字段位于顶层，`attempt_count` 为尝试次数，`attempts` 按 `attempt_no` 排列。拦截记录的尝试次数为 0，数组为空。退出码见[查验入口](runtime.md#请求查验入口)。
 
 **【已确认】** 查验入口（见[运行环境](runtime.md#请求查验入口)）按 `x-request-id` 输出 JSON，没有值的字段显式输出 `null`：网关请求的 `status`、`error_code`、`http_status`、`endpoint`、`is_stream`、`model`、开始与结束时间、上游调用尝试次数；每次上游调用尝试的 `outcome`、`status_code`、`usage_status`、三项 Token 数、`usage_chunk_count`、`usage_detail` 和各阶段时间。
 

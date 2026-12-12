@@ -6,21 +6,31 @@ AITS 是面向开发者的 Web AI 中转站。开发者把统一的地址和自�
 
 ## 在 Mac 上启动隔离验收
 
-启动 Docker Desktop，安装 uv 0.12.17。在仓库根目录执行以下命令。首次运行会下载依赖和镜像，验收使用合成配置，无需准备 `.env`。
+启动 Docker Desktop，准备 uv 0.12.17。从仓库根目录运行以下命令。验收使用合成配置，无需准备 `.env`。首次运行会下载依赖和镜像。
+
+只想运行测试时可直接执行下方的 pytest 命令，用例会自行启动隔离环境。以下命令可单独检查服务能否启动。
 
 ```sh
 uv run --project acceptance --locked python acceptance/harness/compose.py up
 ```
 
-入口检查通过并且服务就绪后输出 `up 通过`。任务 01 只提供工程骨架，尚不能调用模型。可用以下命令验证网关内部就绪路径返回 204、Nginx 不转发该路径，以及迁移失败时网关不能启动。
+就绪后输出 `up 通过`。入口探测会产生一条带请求标识的 404 拦截记录，详见[验收环境](docs/architecture/runtime.md#验收环境)。
+
+运行已有的全套黑盒用例，覆盖启动、迁移失败恢复、Key 管理、非流式转发、入口校验、上传边界和 SSE。测试会重启验收服务，请串行运行。
 
 ```sh
 uv run --project acceptance --locked pytest -q acceptance
 ```
 
-测试会重启验收服务，串行运行。结束后可用 `uv run --project acceptance --locked python acceptance/harness/compose.py down` 下线，保留验收卷。端口、数据卷和故障场景见[验收环境](docs/architecture/runtime.md#验收环境)。
+只看一次 SDK 调用和用量查验，可在仓库根目录运行 `uv run --project acceptance --locked pytest -q acceptance/tests/test_nonstream.py -k a1_sdk`。用例会签发临时 Key，经 Nginx 将 `aits-text` 转给假上游，核对返回的 `text`、请求标识和用量，结束后撤销 Key。
+
+验证流式分片、首段延迟、错误帧和写出失败时，运行 `uv run --project acceptance --locked pytest -qs acceptance/tests/test_stream.py`。压力用例会让客户端暂停读取，使用有总量上限的合成数据。真实上游联调尚未执行。
+
+测试结束后可用 `uv run --project acceptance --locked python acceptance/harness/compose.py down` 下线，保留验收卷。端口、数据卷和故障场景见[验收环境](docs/architecture/runtime.md#验收环境)。
 
 Go 改动在 `backend/` 下运行 `./check.sh`。需要 Go 1.27.5 和支持 cgo 的 C 编译器，首次运行会在本地安装锁定版本的检查工具。
+
+修改文档后在仓库根目录执行 `python3 scripts/check-docs.py`。如果修改了检查脚本，还需同步更新并执行 `python3 -B scripts/test_check_docs.py`。
 
 ## 从哪里开始
 

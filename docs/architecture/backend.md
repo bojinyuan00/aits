@@ -16,6 +16,7 @@
 backend/
 ├── go.mod / go.sum
 ├── Dockerfile               多阶段构建：gateway 目标（gateway 和 migrate 服务共用）和 fake-upstream 目标
+├── check.sh                 Go 格式、静态检查和 race 测试入口
 ├── .golangci.yml
 ├── configs/aits.yaml        非敏感配置：模型映射、超时、日志级别
 ├── cmd/
@@ -58,17 +59,19 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 
 **【建议】** 保留上述包，先在包内按职责分文件。例如排查“流中断后用量没记上”，可以依次检查 `sse` 有没有通过 `usage` 识别出有效用量、`relay` 收尾时有没有带上它、`store` 的事务有没有提交。这三个位置对应三个独立的问题，额外套用一组通用分层目录对这次排查帮助有限。
 
-| 包 | 文件名示例 | 分工 |
+以下是任务 04 时已有的文件，后续可随包内职责调整。
+
+| 包 | 主要文件 | 分工 |
 | --- | --- | --- |
-| `app` | `serve.go`、`health.go`、`shutdown.go` | 启动和装配、判断是否就绪、停止并回收资源。`httpserver` 只负责把就绪结果转为 HTTP 响应 |
-| `httpserver` | `router.go`、`writer.go`、`recovery.go` | Gin 路由和入口、报告写出错误、意外故障恢复 |
-| `relay` | `handler.go`、`request.go`、`nonstream.go`、`stream.go`、`finish.go` | 主流程、校验与改写、两种响应、统一收尾。超时、断流和取消复用同一个收尾入口 |
-| `store` | `keys.go`、`requests.go`、`finalize.go`、`snapshot.go` | 访问 Key 读写、请求预写、终态事务、一致快照。一次操作跨两张表时，事务仍完整留在一个操作内 |
-| `fakeupstream` | `control.go`、`scenarios.go` | 测试控制与观察、按场景构造响应，独立于生产转发逻辑 |
+| `app` | `serve.go`、`database.go`、`manage.go` | 启停与就绪、数据库连接、管理命令装配。`httpserver` 只负责把就绪结果转为 HTTP 响应 |
+| `httpserver` | `router.go`、`writer.go` | Gin 路由与外层恢复、写出错误报告 |
+| `relay` | `relay.go`、`request.go`、`forward.go`、`nonstream.go`、`stream.go`、`finish.go` | 主流程、校验与改写、两种响应、统一收尾。超时、断流和取消复用同一个收尾入口 |
+| `store` | `store.go`、`keys.go`、`requests.go` | 启动清扫、访问 Key 读写、请求预写、终态事务、一致快照。一次操作跨两张表时，事务仍完整留在一个操作内 |
+| `fakeupstream` | `server.go`、`scenario.go`、`stream.go` | 测试控制与观察、按场景构造响应，独立于生产转发逻辑 |
 
 **【建议】** 文件名是定位示例。代码量小时可合并。只有一组逻辑有清晰的输入输出、能独立修改，且拆开后能减少调用方需要了解的细节时，才考虑新建包。新包要写清允许的依赖和现有测试如何覆盖它。
 
-**【建议】** [任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md) 可以先沿两条路径组织文件，等 02 再接入 `relay`，04 再创建 `sse`。这样 01 不需要伪造模型响应来让网关就绪。
+[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md) 先接通迁移和就绪检查。02 接入 `relay`，04 加入 `sse`。
 
 | 入口 | 先接通什么 | 保持依赖单向的做法 |
 | --- | --- | --- |
@@ -118,17 +121,23 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 
 - **Gin 的路由设置。** 用 `gin.New()` 创建引擎，运行在 release 模式。关闭 `RedirectTrailingSlash` 和 `RedirectFixedPath`，打开 `HandleMethodNotAllowed`，由 `NoRoute`、`NoMethod` 返回规格规定的 404、405 和 `Allow`。不使用 `gin.Default()`、Gin 的绑定校验和 Gin 自带的恢复中间件。
 - **请求标识。** `httpserver` 在路由分派之前，为到达 `/v1/` 的每个请求生成一次 `x-request-id`，存入同一个请求的 context，Gin 的处理器和 `relay` 都从 context 读取。context 的键是 `requestid` 包的私有类型。客户端传入的同名请求头一律不采用。
-- **拦截入口。** 路由层的 404、405 和 `relay` 内的 415、401、400 等拦截，都经过 `relay` 提供的同一个拦截入口：用 `apierror` 写出错误体，按[持久化的写入时机](persistence.md#写入时机)写 `rejected` 记录。同一个请求只写一次响应、一条记录。网关不生成 Nginx 自产的错误体；Nginx 报错时网关已建的记录如何收尾，见规格的[结束原因与终态](../features/request-relay/spec.md#结束原因与终态)和 [Nginx 返回的错误](../features/request-relay/spec.md#nginx-返回的错误)。
+- **拦截入口。** 直连网关时，只有 `/v1` 和 `/v1/` 下的请求交给 `relay`，其他路径的错误不写网关请求记录。模型路由层的 404、405 和 `relay` 内的 415、401、400 等拦截，都经过 `relay` 提供的同一个拦截入口：用 `apierror` 写出错误体，按[持久化的写入时机](persistence.md#写入时机)写 `rejected` 记录。同一个请求只写一次响应、一条记录。网关不生成 Nginx 自产的错误体；Nginx 报错时网关已建的记录如何收尾，见规格的[结束原因与终态](../features/request-relay/spec.md#结束原因与终态)和 [Nginx 返回的错误](../features/request-relay/spec.md#nginx-返回的错误)。
 - **写出适配器。** `relay` 的处理器只使用标准库的 `http.ResponseWriter` 和 `*http.Request`，由 `httpserver` 适配到 Gin。Gin 的写出器实现了不返回错误的 `Flush`，`http.ResponseController.Flush` 遇到它直接返回 `nil`，不会继续向下取底层写出器（Go 1.27.5 `net/http/responsecontroller.go`）。接法如下：
-  - 响应头、`WriteHeader` 和 `Write` 委托给 Gin 的写出器，由 Gin 维护状态码和“已提交”标记。
+  - 响应头、`WriteHeader` 和 `Write` 委托给 Gin 的写出器，由 Gin 维护状态码和“已提交”标记。适配器在 `WriteHeader` 内同步调用 `WriteHeaderNow`，返回后 `relay` 才标记已提交。
   - 适配器自己实现 `FlushError() error`：先经 Gin 的 `WriteHeaderNow` 提交响应头，再对 Gin 写出器解包得到的标准库写出器调用 `http.ResponseController.Flush`，把真实的错误返回给 `relay`。
   - 适配器实现 `Unwrap`，读写期限经解包链设置到底层连接。中间的任何包装都不能只实现 `Flush` 而截断解包链。
   - “与实际一致”指 Gin 的逻辑提交状态、状态码与 `relay` 走过的路径一致，不表示对端已经收到字节。底层写出失败单独记录，此时响应仍视为已提交，不再改写成别的响应。
 
-  不能只凭 `Write` 不报错就认定写出成功，数据可能在 Flush 时才失败。**【待验证】** [任务 04](../features/request-relay/issues/04-stream-relay.md) 用锁定的 Gin 版本在真实连接上分别验证正常写出、写出中断开、慢客户端触发写出期限。缓冲区写满能造成阻塞，是否超时看本次写出或 Flush 返回的错误。
-- **意外 panic。** `httpserver` 的恢复入口与 `relay` 的收尾共用同一个“只收尾一次”的状态。`relay` 已经接管收尾的请求，恢复入口不再处理。其余情况按响应是否已提交分流：未提交时按规格的网关内部错误返回 500，结果值为 `internal_error`；已提交时交回 `relay` 的收尾，由它决定是否还能写错误帧并写入终态。恢复时的日志走与普通日志相同的脱敏规则，不转储请求。`relay` 自己启动的 goroutine 由它自己恢复，把错误交回请求的处理流程。
+  不能只凭 `Write` 不报错就认定写出成功，数据可能在 Flush 时才失败。[任务 04 实测](../features/request-relay/issues/04-stream-relay.md#实施与验证)已覆盖正常写出、写出中断开和慢客户端触发写出期限，后两者均在 Write 返回错误。缓冲区写满能造成阻塞，是否超时看本次写出或 Flush 返回的错误。
+- **意外 panic。** `httpserver` 和 `relay` 必须保证同一请求只收尾一次。`relay` 已经接管收尾的请求，恢复入口不再处理。提交前按规格的网关内部错误返回 500，错误码为 `internal_error`。提交后由 `relay` 判断是否还能写错误帧并写入终态。恢复时的日志走与普通日志相同的脱敏规则，不转储请求。`relay` 自己启动的 goroutine 由它自己恢复，把错误交回请求的处理流程。
+
+**04 实现说明。** [请求处理器](../../backend/internal/relay/relay.go)在请求协程中保存 `exchange`，由[收尾逻辑](../../backend/internal/relay/finish.go)按顺序执行 `complete` 和 `finish`。前者恢复转发中的 panic，按 `committed` 和 `streaming` 决定是否还可写错误响应。后者在已预写时尝试更新终态，并输出汇总日志。[Gin 外层](../../backend/internal/httpserver/router.go)仅处理逃逸的异常，只在尚未提交时写 500，并带回已生成的请求标识。外层恢复和请求标识生成失败都只记脱敏错误，不记录 panic 原文。异常恢复分支只做了代码核对。
+
+**提交前取消。** 如果模型处理器完成收尾后仍未提交响应，HTTP 层用 Gin 的 `Hijack` 接管并关闭当前 HTTP/1.1 连接，防止框架自动补发空的 200。已提交的响应不走这条路径。排空到期的处理仍归任务 12。
 
 ## 进程生命周期
+
+**截至 04。** [服务入口](../../backend/internal/app/serve.go)收到停止信号后撤销就绪状态，调用 `Shutdown` 等待至多 5 秒，超时调用 `Close`。下文两阶段停止是[任务 12](../features/request-relay/issues/12-restart-and-shutdown.md)的交付目标。
 
 **【已确认】**
 
@@ -144,9 +153,11 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 
 **【已确认】** 若最先确定的原因是排空到期，按[规格的网关停止分支](../features/request-relay/spec.md#结束原因与终态)关闭连接。`relay` 保留已收到的有效用量，在预算内写入终态，不能补发 `[DONE]`，也不能把停机记成客户端取消。上游断流等其他原因仍按[流式响应](relay.md#流式响应)处理。
 
-**【建议】** 仅在这个停机分支，由 HTTP 层在处理器正常返回前中止对应的 HTTP/1.1 连接。可由 `app` 通过 [`Server.ConnContext`](https://pkg.go.dev/net/http#Server) 为该连接提供一次性关闭操作，`httpserver` 收到收尾完成的信号后执行。避免请求处理链主动 `panic`，也避免提前关闭其他仍在收尾的连接。直接返回有让 [Go 的 `finishRequest`](https://go.dev/src/net/http/server.go) 补出成功状态或正常结束块的风险。**【待验证】** 经 Nginx 后客户端实际看到的结果由 [G4](../features/request-relay/issues/12-restart-and-shutdown.md) 核对。
+**【建议】** 对排空超时的请求，由 HTTP 层在处理器正常返回前中止对应的 HTTP/1.1 连接。若选用 [`Server.ConnContext`](https://pkg.go.dev/net/http#Server)，可由 `httpserver` 持有私有键和一次性关闭操作，`app` 负责挂载钩子。`httpserver` 收到收尾完成的信号后再执行关闭。避免请求处理链主动 `panic`，也避免提前关闭其他仍在收尾的连接。直接返回有让 [Go 的 `finishRequest`](https://go.dev/src/net/http/server.go) 补出成功状态或正常结束块的风险。**【待验证】** 经 Nginx 后客户端实际看到的结果由 [G4](../features/request-relay/issues/12-restart-and-shutdown.md) 核对。
 
 ## 存储与流处理的接口
+
+当前事务、读回和重试的实施范围见[持久化的写入时机](persistence.md#写入时机)。
 
 **【已确认】**
 
@@ -224,7 +235,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 **【已确认】**
 
 - 写入数据库和查验输出的时间都用 UTC，数据库列为 `TIMESTAMPTZ`。耗时和预算用同一进程内的单调时钟计算，不用两个墙上时间相减。跨容器的时限由验收脚本用宿主机的时钟测量，见[规格的时限的测量方法](../features/request-relay/spec.md#时限的测量方法)。
-- `x-request-id` 的格式是 `req_` 加 UUIDv7，只在入口生成一次。标准库没有提供 UUIDv7 时，引入一个已实现 RFC 9562 UUIDv7 的库并锁定版本，不自行实现【待验证】。生成失败时按网关内部错误处理。
+- `x-request-id` 的格式是 `req_` 加 UUIDv7，只在入口生成一次。[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)已核实 Go 1.27.5 标准库提供 `uuid.NewV7()`，`requestid` 直接调用。生成失败时按网关内部错误处理。
 - 访问 Key 的随机部分用 `crypto/rand` 生成，强度见[持久化的访问 Key](persistence.md#access_keys-访问-key)。
 
 ### HTTP 与 JSON
@@ -271,23 +282,24 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 写库故障注入用的触发器、开关表和序列，以 SQL 文件放在 `acceptance/sql/`，不进迁移目录。安装、授权和复位的要求见规格的测试切入点。
 - 用例名带场景矩阵的编号，例如 `test_b9_...`，验收报告能直接对应到规格中的场景。
 
-**【建议】** 让验收用例、环境操作和测试数据各有固定位置。下图仅展示组织方式，按对应任务逐步加入。
+任务 04 时的验收工程如下。后续用例按对应任务加入，`sql/` 留到任务 11 创建。
 
 ```text
 acceptance/
 ├── pyproject.toml / uv.lock / .python-version
 ├── harness/
 │   ├── compose.py           测试和命令行共用的 Compose 包装入口
-│   └── upstream.py          给假上游发送场景指令、查询观察结果
+│   └── relay.py             签发 Key、控制假上游、查验记录和日志
 ├── tests/
-│   ├── conftest.py          共用环境准备与复位
-│   ├── test_usage.py        例如 A8 的真实零值
-│   └── test_shutdown.py     例如 G4 的排空超时
-├── fixtures/                合成输入与特殊场景材料，例如 G6 的失败迁移
-└── sql/                     只装入验收库的故障触发器及复位脚本
+│   ├── conftest.py          按模块启动环境，按用例签发和撤销临时 Key
+│   ├── test_startup.py      隔离、迁移与就绪
+│   ├── test_nonstream.py    非流式转发、鉴权与查验命令
+│   ├── test_ingress.py      路由、请求校验与上传边界
+│   └── test_stream.py       SSE、错误帧和写出失败
+└── fixtures/fail.sql        G6 故意失败的迁移内容
 ```
 
-**【建议】** [G6](../features/request-relay/spec.md#g-重启与中断) 要验证故意失败的迁移。正式迁移嵌入网关二进制，建议由验收入口把 `backend/` 的构建所需文件复制到临时目录，只在副本中加入一份未用过编号的失败迁移，用独立标签构建验收镜像。验收结束后恢复正常镜像并复位验收环境。这样不会把故障带进常规镜像，也不用在网关内增加测试开关。
+[G6](../features/request-relay/spec.md#g-重启与中断) 要验证故意失败的迁移。正式迁移嵌入网关二进制，验收入口把 `backend/` 的构建所需文件复制到临时目录，只在副本中按最高迁移版本加一生成失败迁移，用独立标签构建验收镜像。验收结束后恢复正常镜像并复位验收环境。这样不会把故障带进常规镜像，也不用在网关内增加测试开关。
 
 ## 前端
 
@@ -295,4 +307,4 @@ acceptance/
 
 ## Agent 规则
 
-**【已确认】** [`.cursor/rules/go-backend.mdc`](../../.cursor/rules/go-backend.mdc) 是本文要点的摘要，匹配 `backend/**/*.go`。两者不一致时以本文为准，修改本文时同步更新这份规则。规则能否按预期加载【待验证】，在第一张任务中用匹配和不匹配的文件各检查一次。
+**【已确认】** [`.cursor/rules/go-backend.mdc`](../../.cursor/rules/go-backend.mdc) 是本文要点的摘要，匹配 `backend/**/*.go`。两者不一致时以本文为准，修改本文时同步更新这份规则。[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)已核对匹配与不匹配的文件。Cursor 是否实际附加规则仍【待验证】。

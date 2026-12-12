@@ -1,8 +1,11 @@
 upstream aits_gateway {
-    server gateway:8080;
+    zone aits_gateway 64k;
+    resolver 127.0.0.11 valid=1s ipv6=off;
+    server gateway:8080 resolve;
     keepalive 32;
 }
 
+js_import upload from /etc/nginx/upload.js;
 log_format aits '$status $upstream_http_x_request_id $request_time';
 
 server {
@@ -17,6 +20,10 @@ server {
 
     location /v1/ {
         client_max_body_size 10m;
+        set $upload_idle_ms ${AITS_NGINX_UPLOAD_IDLE_MS};
+        js_access upload.check;
+        client_body_timeout ${AITS_NGINX_CLIENT_BODY_TIMEOUT};
+        proxy_request_buffering on;
         proxy_pass http://aits_gateway;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -28,7 +35,6 @@ server {
         proxy_next_upstream off;
         proxy_connect_timeout 2s;
         proxy_read_timeout ${AITS_NGINX_PROXY_READ_TIMEOUT};
-        error_page 408 = @upload_timeout;
         error_page 413 = @too_large;
         error_page 502 = @unavailable;
         error_page 503 = @limited;
@@ -36,9 +42,6 @@ server {
     }
 
     default_type application/json;
-    location @upload_timeout {
-        return 408 '{"error":{"type":"invalid_request_error","code":"request_timeout","message":"request timeout","param":null}}';
-    }
     location @too_large {
         return 413 '{"error":{"type":"invalid_request_error","code":"request_too_large","message":"request too large","param":null}}';
     }

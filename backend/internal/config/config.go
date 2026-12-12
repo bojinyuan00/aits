@@ -16,11 +16,20 @@ import (
 )
 
 type Config struct {
-	LogLevel     string        `yaml:"log_level"`
-	DBOpTimeout  time.Duration `yaml:"db_op_timeout"`
-	StartupSweep bool          `yaml:"startup_sweep"`
-	Upstreams    []Upstream    `yaml:"upstreams"`
-	Models       []Model       `yaml:"models"`
+	StreamHeaderTimeout    time.Duration `yaml:"stream_header_timeout"`
+	StreamIdleTimeout      time.Duration `yaml:"stream_idle_timeout"`
+	StreamMaxDuration      time.Duration `yaml:"stream_max_duration"`
+	RequestBodyReadTimeout time.Duration `yaml:"request_body_read_timeout"`
+	UpstreamDialTimeout    time.Duration `yaml:"upstream_dial_timeout"`
+	TLSHandshakeTimeout    time.Duration `yaml:"upstream_tls_handshake_timeout"`
+	NonStreamTimeout       time.Duration `yaml:"non_stream_timeout"`
+	ClientWriteTimeout     time.Duration `yaml:"client_write_timeout"`
+	FinalWriteBudget       time.Duration `yaml:"final_write_budget"`
+	LogLevel               string        `yaml:"log_level"`
+	DBOpTimeout            time.Duration `yaml:"db_op_timeout"`
+	StartupSweep           bool          `yaml:"startup_sweep"`
+	Upstreams              []Upstream    `yaml:"upstreams"`
+	Models                 []Model       `yaml:"models"`
 }
 
 type Upstream struct {
@@ -60,10 +69,26 @@ func Load() (Config, error) {
 	if v, ok := os.LookupEnv("AITS_LOG_LEVEL"); ok {
 		cfg.LogLevel = v
 	}
-	if v, ok := os.LookupEnv("AITS_DB_OP_TIMEOUT"); ok {
-		cfg.DBOpTimeout, err = time.ParseDuration(v)
-		if err != nil {
-			return Config{}, errors.New("invalid AITS_DB_OP_TIMEOUT")
+	for name, field := range map[string]*time.Duration{
+		"stream_header_timeout":          &cfg.StreamHeaderTimeout,
+		"stream_idle_timeout":            &cfg.StreamIdleTimeout,
+		"stream_max_duration":            &cfg.StreamMaxDuration,
+		"db_op_timeout":                  &cfg.DBOpTimeout,
+		"request_body_read_timeout":      &cfg.RequestBodyReadTimeout,
+		"upstream_dial_timeout":          &cfg.UpstreamDialTimeout,
+		"upstream_tls_handshake_timeout": &cfg.TLSHandshakeTimeout,
+		"non_stream_timeout":             &cfg.NonStreamTimeout,
+		"client_write_timeout":           &cfg.ClientWriteTimeout,
+		"final_write_budget":             &cfg.FinalWriteBudget,
+	} {
+		if v, ok := os.LookupEnv("AITS_" + strings.ToUpper(name)); ok {
+			*field, err = time.ParseDuration(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("invalid %s", name)
+			}
+		}
+		if *field <= 0 {
+			return Config{}, fmt.Errorf("invalid %s", name)
 		}
 	}
 	if v, ok := os.LookupEnv("AITS_STARTUP_SWEEP"); ok {
@@ -79,8 +104,8 @@ func Load() (Config, error) {
 }
 
 func (c *Config) validate() error {
-	if c.DBOpTimeout <= 0 {
-		return errors.New("invalid db_op_timeout")
+	if c.TLSHandshakeTimeout >= min(c.NonStreamTimeout, c.StreamHeaderTimeout) {
+		return errors.New("invalid upstream_tls_handshake_timeout")
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -99,6 +124,9 @@ func (c *Config) validate() error {
 		prefix := "AITS_UPSTREAM_" + strings.ToUpper(u.Name)
 		u.BaseURL = os.Getenv(prefix + "_BASE_URL")
 		u.Credential = os.Getenv(prefix + "_API_KEY")
+		if u.BaseURL == "" {
+			return fmt.Errorf("missing %s_BASE_URL", prefix)
+		}
 		endpoint, err := url.Parse(u.BaseURL)
 		if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && endpoint.Scheme != "http") ||
 			endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {

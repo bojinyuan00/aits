@@ -4,31 +4,45 @@
 
 ## 当前阶段
 
-**M01 已开工，任务 01 已通过本机运行验收，待独立复查。** [转发规格](features/request-relay/spec.md)已确认，13 张任务已拆好。项目负责人已在 WorkBuddy 验证公司网关可用，AITS 自己的转发、SSE 和用量仍待验收。
+**截至 2026-12-13，M01 任务 01–04 已收尾，任务 05 尚未启动。** [转发规格](features/request-relay/spec.md)已确认，13 张任务已拆好。项目负责人已在 WorkBuddy 验证公司网关可用，AITS 已用假上游验证非流式与 SSE 基础链路，真实上游仍待联调。
 
-2026-12-12 两轮 Antigravity Carbon High 评审和 GPT 复核均未发现阻止任务 01 启动的规划问题。[工程目录复评](../.scratch/reviews/antigravity-carbon-m01-readiness-review.md#工程目录复评)保留了对包划分、启动清扫和验收分工的建议与分歧。运行证据见[任务 01 实施与验证](features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)。
+按项目负责人要求，本轮止于任务 04 和文档核对。任务的 `ready-for-agent` 仅表示可以领取，开工还需满足依赖并获得授权。
 
-| 何时 | 先看什么 | 结论 |
-| --- | --- | --- |
-| 复查 01 | [01 工程骨架与验收环境](features/request-relay/issues/01-skeleton-and-acceptance-env.md) · [目录指南](architecture/layout.md) | 隔离环境 10 项验收通过，Cursor 的规则自动加载仍待验证 |
-| 实现 02 时 | [签发的包依赖](architecture/backend.md#签发访问-key) · [本地管理命令](architecture/runtime.md#本地测试访问-key) | 签发和撤销方式均已确认，待实施 |
-| 规划 V1 | [前端目录与控制台分工](architecture/frontend.md) | 前后端分离已确认，具体目录和框架尚未定稿 |
+| 阶段 | 验证结论与证据 |
+| --- | --- |
+| [01 工程骨架](features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证) | 启动、隔离、迁移失败恢复与清扫通过。Cursor 规则自动加载仍待验证 |
+| [02 非流式](features/request-relay/issues/02-non-stream-tracer.md#实施与验证) | 访问 Key 签发和撤销、非流式转发与查验通过，已补全局调用计数和日志脱敏断言 |
+| [03 入口拦截](features/request-relay/issues/03-ingress-rejections.md#实施与验证) | 路由、校验、上传大小和停顿响应通过。B13 由 njs 提前返回 408，与规格所写的触发条件有差异 |
+| [04 流式转发](features/request-relay/issues/04-stream-relay.md#实施与验证) | SSE、错误帧、断开与慢读写出检查通过。独立复查意见已处理，01–04 回归 72 个 pytest 用例全部通过 |
+
+以上记录以本机工作区和隔离验收环境为准。[规格](features/request-relay/spec.md)最近一次修订为 `863db58`。pytest 用例含参数化变体、环境检查和回归测试，不能据此认定规格 A–G 的 70 个场景已全部验收。
+
+## 新会话交接
+
+1. **确认交接版本。** 从 `main` 接手。任务 01 的基线为 `04ca448`，后续修正和 02–04 的代码、验收用例及文档随本次交接一并纳入 Git。用 `git status -sb -uall` 核对工作区，用 `git log -1 --oneline -- backend/internal/relay/stream.go` 核对流式实现。新克隆的仓库按[协作规则](../AGENTS.md#文档与本地任务)启用提交钩子。G6 夹具已从 `00002_fail.sql` 改名为 `fail.sql`，版本号由[验收入口](../acceptance/harness/compose.py)在构建临时镜像时生成。
+2. **核对复查与回归。** 先看[任务 04 修正后回归](features/request-relay/issues/04-stream-relay.md#2026-12-13-修正后回归)。Neon High 复查的是修正前的实现，GPT 处理反馈并完成了修正后的回归。验收服务已下线，原验收卷保留。需要复跑时按[仓库说明](../README.md#在-mac-上启动隔离验收)使用隔离环境和假上游，无需真实凭据。
+3. **确认后续范围。** 如获准开始[任务 05](features/request-relay/issues/05-usage-cases.md)，先核对[规格 A 组](features/request-relay/spec.md#a-正常与用量)、[用量提取规则](architecture/persistence.md#用量提取规则)和[已有实现](architecture/layout.md#已有的用量处理路径)。02 已验收非流式缺失用量 A7，04 已包含分帧和用量边界单测。05 的 A5、A6、A8–A13 仍待黑盒验收。保活注释 A4 归[任务 07](features/request-relay/issues/07-timeouts.md)。
+4. **沿用阶段复查流程。** 按项目负责人最近的安排，阶段完成后用 Orca 的 `orchestration` 技能调用 Antigravity Gemini 4 Neon High 独立只读复查。GPT 逐项核对反馈，在对应任务中记录处理结果、复测证据和未验证项，再更新本页。
 
 ## 下一步
 
-1. 通过 Orca Orchestration 交给 Antigravity 的 Claude Opus 5.5 High 独立复查，解决阻塞问题后进入 [02 非流式最短链路](features/request-relay/issues/02-non-stream-tracer.md)。
-2. 后续以每张任务的 `Blocked by` 为准。02 完成后可并行做 03、04。04 完成后可并行做 05 至 09、11、12。10 需要 06 和 07 都完成。[按任务找代码](architecture/layout.md#按任务找代码)可以直接打开各张任务。
+1. 本轮暂停后续开发。新会话按项目负责人指令恢复。保留 [B13 上传超时的触发条件差异](#m01-待拍板)和 [Cursor 自动加载](features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)的待验证记录。
+2. 后续恢复时先核对[任务依赖与代码位置](architecture/layout.md#按任务找代码)。05–09、11、12 均依赖 04，10 依赖 06 和 07。多项任务共用转发、假上游和验收代码，排期时需协调修改范围。
 3. 01 至 12 完成且获得私有联调授权后，由人工执行 [13 真实上游联调](features/request-relay/issues/13-real-upstream-trial.md)。
 
 ## 评审与修订记录
+
+- **截至 2026-12-13 的阶段复查**　01 由 Antigravity Claude Opus 5.5 High 复查，02–04 由 Antigravity Gemini 4 Neon High 复查。各次均未提出阻断项。04 通过 Orca 收到三项中等、三项低优先级意见，GPT 修正后重新执行本机验收。见[逐项处理](features/request-relay/issues/04-stream-relay.md#2026-12-13-独立复查与修正)及[回归证据](features/request-relay/issues/04-stream-relay.md#2026-12-13-修正后回归)。
 
 - **范围和选型**　Cursor（Claude Opus 5.5 High）和 Antigravity（Gemini 4 Neon XHigh）的独立规划评审均已回传。[V1 和 M01 的范围](roadmap.md)已确认，技术选型见 [AGENTS.md](../AGENTS.md#技术约定)。
 - **2026-12-11 设计**　依据 [Antigravity 评审](../.scratch/reviews/antigravity-m01-design-review.md)、[GPT 第二轮评审](../.scratch/reviews/gpt-m01-design-review-r2.md)和[复核](../.scratch/reviews/gpt-m01-design-recheck.md)，修订了[运行环境](architecture/runtime.md)、[持久化](architecture/persistence.md)和[转发链路](architecture/relay.md)，同时修复文档检查脚本的两处识别误差。
 - **2026-12-11 规格**　验收草稿已并入正式规格。按[审阅简报](../.scratch/reviews/request-relay-spec-review-brief.md)和[审阅报告](../.scratch/reviews/gpt-request-relay-spec-review.md)修订了请求改写、SSE、超时与取消、写库验收、配置隔离五项，项目负责人确认后进入拆分任务阶段。
 - **2026-12-11 工程约定**　[评审简报](../.scratch/reviews/backend-conventions-review-brief.md)、[评审报告](../.scratch/reviews/gpt-backend-conventions-review.md)和[复核](../.scratch/reviews/gpt-backend-conventions-recheck.md)涉及 Gin 写出、进程启停、查验快照、工具链和任务分工。补齐后 [ADR-0004](adr/0004-frontend-backend-separation.md) 和[后端工程约定](architecture/backend.md)定稿，13 张任务已写入仓库。
 - **2026-12-12 目录复查**　补充了任务与目录对照、Go 包内分工、验收工程和 V1 前端建议。项目负责人随后确认了[任务 02 的两项决定](#访问-key-管理命令)，已同步到工程约定和任务清单。
-  - **文档验证**　13 张任务均能从目录指南找到。更新后的包依赖表没有循环依赖。文档链接和地图检查通过。尚无代码编译或运行验收结果。
-- **2026-12-12 开工前评审**　已把四项意见分别落实到 [02 用量明细](features/request-relay/issues/02-non-stream-tracer.md)、[04 慢客户端验证](features/request-relay/issues/04-stream-relay.md)、[11 写库顺序验收](features/request-relay/issues/11-db-faults-and-final-write.md)和 [12 停机收尾](features/request-relay/issues/12-restart-and-shutdown.md)。另补充了特殊场景的验收隔离。保留原规格、测试范围、任务依赖及状态，A 至 G 的 70 个场景编号均有对应任务，H 仍须单独授权。
+  - **文档验证**　13 张任务均能从目录指南找到。更新后的包依赖表没有循环依赖。文档链接和地图检查通过。当时尚未开始编码。
+- **2026-12-12 开工前评审**　两轮 Antigravity Carbon High 评审和 GPT 复核均未发现阻止任务 01 启动的规划问题。[工程目录复评](../.scratch/reviews/antigravity-carbon-m01-readiness-review.md#工程目录复评)保留了对包划分、启动清扫和验收分工的建议与分歧。已把四项意见分别落实到 [02 用量明细](features/request-relay/issues/02-non-stream-tracer.md)、[04 慢客户端验证](features/request-relay/issues/04-stream-relay.md)、[11 写库顺序验收](features/request-relay/issues/11-db-faults-and-final-write.md)和 [12 停机收尾](features/request-relay/issues/12-restart-and-shutdown.md)。另补充了特殊场景的验收隔离。保留原规格、测试范围、任务依赖及状态，A 至 G 的 70 个场景编号均有对应任务，H 仍须单独授权。
+
+- **2026-12-13 文档核对**　核对了 13 张任务的状态、依赖、目录指南与文档地图。`python3 scripts/check-docs.py` 检查 44 份文档通过，`python3 -B scripts/test_check_docs.py` 的 9 项测试通过。正式规格未改动。
 
 ## M01 已拍板
 
@@ -72,8 +86,9 @@
 
 ## M01 待拍板
 
-- **实测后定值**　首段送达、取消传播、终态可查的时限，以及非流式响应体、流式单行和单个事件的大小上限，见[规格未定事项](features/request-relay/spec.md#未定事项)。
-- **待验证**　04 验证 Gin 能否报告写出失败和超时，09 验证断开能否及时传到上游，11 测量持锁查验所需时间，12 核对排空到期后的连接和用量，13 核对真实上游报告用量的方式。
+- **实测后定值**　04 的首段送达和终态可查在当前环境满足初值。正式时限、取消传播时限以及非流式响应体、流式单行和单个事件的大小上限仍待确定，见[规格未定事项](features/request-relay/spec.md#未定事项)。
+- **规格与实测差异**　[规格 B13](features/request-relay/spec.md#b-转发前拦截与数据库)写的是超过原生 `client_body_timeout`。[当前实现](architecture/runtime.md#nginx-代理)在它到期前主动返回 JSON。是否调整规格中的触发条件待项目负责人确认。
+- **待验证**　04 已观察到 Write 失败和超时，未单独触发 Flush 失败。09 验证断开能否及时传到上游，11 测量持锁查验所需时间，12 核对排空到期后的连接和用量，13 核对真实上游报告用量的方式。
 
 ### V1 规划时再定
 

@@ -34,8 +34,10 @@ func (s *Store) CheckVersion(ctx context.Context, want int64) error {
 
 // Sweep 只适用于单实例。两个表不一致时回滚，不能把半条记录当作已收尾。
 func (s *Store) Sweep(ctx context.Context) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var requests, attempts int64
+	inconsistent := errors.New("inconsistent unfinished records")
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var requests, attempts, pending int64
+		// 同一语句的主查询看到更新前的快照，也能发现关联请求已结束的在途尝试。
 		err := tx.Raw(`WITH interrupted AS (
    UPDATE gateway_requests SET status='failed', error_code='gateway_interrupted', finished_at=now()
    WHERE status='in_progress' RETURNING id
@@ -45,13 +47,18 @@ func (s *Store) Sweep(ctx context.Context) error {
     usage_detail=NULL,usage_chunk_count=0
    WHERE outcome='in_progress' AND gateway_request_id IN (SELECT id FROM interrupted)
    RETURNING id
-  ) SELECT (SELECT count(*) FROM interrupted), (SELECT count(*) FROM closed)`).Row().Scan(&requests, &attempts)
+  ) SELECT (SELECT count(*) FROM interrupted), (SELECT count(*) FROM closed),
+   (SELECT count(*) FROM upstream_attempts WHERE outcome='in_progress')`).Row().Scan(&requests, &attempts, &pending)
 		if err != nil {
 			return errors.New("startup sweep failed")
 		}
-		if requests != attempts {
-			return errors.New("inconsistent unfinished records")
+		if requests != attempts || pending != attempts {
+			return inconsistent
 		}
 		return nil
 	})
+	if err != nil && !errors.Is(err, inconsistent) {
+		return errors.New("startup sweep failed")
+	}
+	return err
 }
