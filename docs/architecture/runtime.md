@@ -34,7 +34,7 @@ M01 只覆盖 Mac 本地验收。本机当前为 Docker Desktop，容器运行�
 
 [从仓库根目录启动](../../README.md#在-mac-上启动隔离验收)。入口位于 `acceptance/harness/compose.py`，支持 `preflight`、`up`、`restart`、`stop` 和 `down`。项目 `aits-acceptance` 仅在回环地址开放 18080（Nginx）、18081（网关）和 18082（假上游控制接口）。`down` 保留 `aits-acceptance_pgdata`。G6 会暂时下线该项目，用随机后缀的新项目创建全新卷，结束后只清理该次故障场景的资源并恢复原项目。
 
-`restart` 比对的是 Compose 服务配置哈希，不校验挂载文件的内容。修改 [Nginx 模板](../../deploy/nginx/default.conf.template)、主配置或上传脚本后，通过包装入口先 `down` 再 `up`，以便容器重新加载配置。验收前后的记录数比较要避开启动探测。
+`restart` 比对的是 Compose 服务配置哈希，不校验挂载文件的内容。修改 [Nginx 模板](../../deploy/nginx/default.conf.template)、主配置或上传脚本后，通过包装入口先 `down` 再 `up`，以便容器重新加载配置。验收前后的记录数比较要避开启动探测。为避免 SDK 采用宿主机系统代理，[pytest 夹具](../../acceptance/tests/conftest.py)在每个用例内设置大小写两种 `NO_PROXY`，让回环地址直连，用例结束后自动恢复。
 
 **【已确认】** Compose profile 只能决定启动哪些服务，不能修改其他服务的环境变量，所以验收环境用单独的覆盖文件，而不是 profile：
 
@@ -60,7 +60,7 @@ G6 已有独立验收入口。下表中 D3a、D3b 和 D15 的特殊配置留给�
 
 ## 配置与密钥
 
-[配置加载器](../../backend/internal/config/config.go)按上游名称读取环境变量。虽然 YAML 使用列表，M01 启动时只接受一个上游和一个模型。`primary` 对应 `AITS_UPSTREAM_PRIMARY_BASE_URL` 和 `AITS_UPSTREAM_PRIMARY_API_KEY`。名称以小写英文字母开头，只含小写英文字母、数字和下划线。数据库密码使用 `AITS_DB_PASSWORD`。常规环境使用 `.env.example` 中列出的字段。命令行健康检查只访问本机，迁移只需要数据库配置。
+[配置加载器](../../backend/internal/config/config.go)按上游名称读取环境变量。虽然 YAML 使用列表，M01 启动时只接受一个上游和一个模型。`primary` 对应 `AITS_UPSTREAM_PRIMARY_BASE_URL` 和 `AITS_UPSTREAM_PRIMARY_API_KEY`。名称以小写英文字母开头，只含小写英文字母、数字和下划线。数据库密码使用 `AITS_DB_PASSWORD`。常规环境使用 `.env.example` 中列出的字段。可选的 `AITS_ERROR_BODY_READ_TIMEOUT` 覆盖 YAML 中的错误体读取时限，必须是正时长。改动后核对 [Nginx 读超时预算](relay.md#超时与期限)。命令行健康检查只访问本机，迁移只需要数据库配置。
 
 - **【已确认】** 密钥留在获准的环境中，不进 Git（[AGENTS.md](../../AGENTS.md)）。仓库的 `.gitignore` 忽略 `.env` 和 `.env.*`，保留 `.env.example`。
 - **【已确认】** 非敏感配置放在仓库内的 YAML 文件，包括对外模型名到上游的映射、超时和日志级别。真实上游的地址、上游凭据和数据库密码都放在 `.env`，不写进入库的 YAML。环境变量的优先级高于 YAML。
@@ -83,7 +83,7 @@ G6 已有独立验收入口。下表中 D3a、D3b 和 D15 的特殊配置留给�
 - 显式配置 `upstream` 块和 `keepalive 32`，并设置 `proxy_http_version 1.1`、清空 `Connection` 请求头，保持到网关的长连接。Nginx 1.29.7 起这些已是默认行为，默认的 `keepalive 32 local` 只在同一个 `location` 内复用连接；M01 只有一个路径，显式写 `keepalive 32` 即可，以后增加路径时再决定是否加 `local`。
 - 设置 `proxy_buffering off`、`proxy_cache off`，并在该路径关闭 `gzip`。网关在 SSE 响应上同时返回 `X-Accel-Buffering: no`、`Cache-Control: no-cache` 和 `Content-Type: text/event-stream`。`X-Accel-Buffering` 是给 Nginx 的控制头，Nginx 默认不把它转给客户端。
 - `proxy_ignore_client_abort` 保持默认的 `off`，客户端断开后由 Nginx 关闭到网关的连接，网关据此取消上游调用尝试。
-- `proxy_intercept_errors` 保持默认的 `off`，网关返回的 JSON 错误、`x-request-id` 和重试相关的响应头原样传给客户端。
+- `proxy_intercept_errors` 保持默认的 `off`，网关返回的 JSON 错误、`x-request-id` 和重试相关的响应头原样传给客户端。前提是代理能读完网关响应头。修正前极长的数字 `Retry-After` 曾导致入口改报 502，现由网关按[规格](../features/request-relay/spec.md#重试相关的响应头)省略过长的值，详见[任务 06](../features/request-relay/issues/06-upstream-http-errors.md#额外边界实测)。
 - 设置 `proxy_next_upstream off`，Nginx 不把请求转给其他上游服务器重试。
 - `proxy_read_timeout` 的取值约束见[转发链路的超时与期限](relay.md#超时与期限)。
 - 任务 01 设置 `proxy_connect_timeout 2s`。连接超时也会进入 Nginx 的 504 错误处理，模板按 `$upstream_connect_time` 是否已有数值区分。未建立连接返回 502，已经连接后等不到响应头才返回 504。实测见[任务 01](../features/request-relay/issues/01-skeleton-and-acceptance-env.md#实施与验证)。

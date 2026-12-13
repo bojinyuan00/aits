@@ -18,7 +18,7 @@ func New(base, credential string, dial, tls time.Duration) *Client {
 	proto := new(http.Protocols)
 	proto.SetHTTP1(true)
 	transport := &http.Transport{
-		Protocols: proto, Proxy: nil,
+		Protocols: proto, Proxy: nil, DisableCompression: true,
 		DialContext:         (&net.Dialer{Timeout: dial}).DialContext,
 		TLSHandshakeTimeout: tls, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second,
 	}
@@ -36,6 +36,7 @@ func (c *Client) Send(ctx context.Context, body []byte, stream bool) (*http.Resp
 	// bytes.Reader 会自动生成 GetBody，清空以禁止在复用连接上重放。
 	req.GetBody = nil
 	req.Header.Set("Authorization", "Bearer "+c.credential)
+	req.Header.Set("Accept-Encoding", "gzip")
 	req.Header.Set("User-Agent", "aits/1")
 	req.Header.Set("Content-Type", "application/json")
 	if stream {

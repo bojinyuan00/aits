@@ -25,13 +25,13 @@ alwaysApply: false
 
 - 需要调用方判断底层原因时用 `%w` 包装，内部驱动错误在包边界映射；用 `errors.Is`/`errors.As` 判断；对外错误只经 `apierror` 输出。
 - `ctx` 作为第一个参数，不存进结构体；谁创建 context 谁取消，谁启动 goroutine 谁回收；终态写入用 `context.WithoutCancel` 加写库预算；同一个时限只在一处设置。
-- 日志用 `log/slog` JSON，汇总日志只在 `relay` 收尾处写一条。禁止记录正文、完整请求头、访问 Key 明文、上游凭据、上游地址、配置内容和未经处理的上游错误对象。
+- 日志用 `log/slog` JSON，汇总日志只在 `relay` 收尾处写一条。禁止记录正文、完整请求头、访问 Key 明文、上游凭据、上游地址、配置内容和未经处理的上游错误对象。当前上游 HTTP 错误体只记有界的读取字节数。
 - 状态值、结束原因和错误码定义为常量，取值与 `docs/architecture/persistence.md` 和规格一致。
 - 领域命名跟 `GLOSSARY.md`：`AccessKey`、`GatewayRequest`、`UpstreamAttempt`、`Usage`、`UsageStatus`。
 - GORM：不用 `AutoMigrate`；可空列用指针；更新用 `Select` 或 `map`；终态写入用显式 SQL。
 - Gin：`gin.New()`，关闭 `RedirectTrailingSlash` 和 `RedirectFixedPath`，打开 `HandleMethodNotAllowed`；不用 `gin.Default()`、Gin 绑定和 Gin 自带的恢复中间件。
 - JSON：请求体不反序列化成结构体；`model`、`stream` 的重复在解码成 map 之前识别；用量整数不经过 `float64`。
-- 出站请求不用 `http.DefaultClient`，响应体一律关闭。时间用 UTC，耗时用单调时钟。
+- 出站请求不用 `http.DefaultClient`。禁用 Transport 自动解压，网关显式请求 gzip 并校验编码，按解压后字节限量。响应体一律关闭。时间用 UTC，耗时用单调时钟。
 
 ## 注释与语言
 

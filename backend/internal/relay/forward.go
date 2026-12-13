@@ -25,13 +25,20 @@ func (x *exchange) forward(parent context.Context, body []byte) {
 	bounded, stop := context.WithTimeout(parent, limit)
 	defer stop()
 	ctx, cancel := context.WithCancelCause(bounded)
-	defer cancel(nil)
 	var header *time.Timer
 	if stream {
 		header = time.AfterFunc(x.h.cfg.StreamHeaderTimeout, func() { cancel(context.DeadlineExceeded) })
 		defer header.Stop()
 	}
 	resp, err := x.h.client.Send(ctx, body, stream)
+	// 提前返回时先取消，避免 Go 1.27 为复用连接而在 Close 后继续排空。
+	// 正常 EOF 时 Transport 已处理连接复用，取消不会关闭已归还的连接。
+	defer func() {
+		cancel(nil)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+	}()
 	if header != nil && !header.Stop() {
 		<-ctx.Done()
 	}
@@ -39,37 +46,40 @@ func (x *exchange) forward(parent context.Context, body []byte) {
 		x.transportError(ctx, err)
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
 	if ctx.Err() != nil {
 		x.transportError(ctx, ctx.Err())
 		return
 	}
 	now := time.Now().UTC()
 	x.result.HeaderAt = &now
-	x.result.UpstreamStatus = &resp.StatusCode
-	if ids := resp.Header.Values("X-Request-Id"); len(ids) == 1 && ids[0] != "" {
+	status := resp.StatusCode
+	x.result.UpstreamStatus = &status
+	if ids := resp.Header.Values("X-Request-Id"); len(ids) == 1 {
 		id := []rune(strings.ToValidUTF8(strings.ReplaceAll(ids[0], "\x00", ""), "�"))
 		value := string(id[:min(len(id), 256)])
-		x.result.UpstreamID = &value
+		if value != "" {
+			x.result.UpstreamID = &value
+		}
+	}
+	response := newResponseBody(resp)
+	if response != nil {
+		defer response.closeDecoder()
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		code := apierror.Upstream
-		if resp.StatusCode == http.StatusRequestTimeout {
-			code = apierror.Timeout
-		}
-		x.end(store.Failed, store.HTTPError, string(code))
+		x.httpError(resp, response, cancel)
 		return
 	}
 	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if resp.StatusCode != 200 || err != nil || media != expected || resp.Header.Get("Content-Encoding") != "" {
+	if resp.StatusCode != http.StatusOK || len(resp.Header.Values("Content-Type")) != 1 ||
+		err != nil || media != expected || response == nil {
 		x.end(store.Failed, store.InvalidResponse, string(apierror.Upstream))
 		return
 	}
 	if stream {
-		x.stream(ctx, cancel, resp.Body)
+		x.stream(ctx, cancel, response)
 		return
 	}
-	x.nonstream(ctx, resp.Body)
+	x.nonstream(ctx, response)
 }
 
 func (x *exchange) setUsage(u usage.Usage, count int) {

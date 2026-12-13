@@ -16,6 +16,7 @@ import (
 )
 
 type Config struct {
+	ErrorBodyReadTimeout   time.Duration `yaml:"error_body_read_timeout"`
 	StreamHeaderTimeout    time.Duration `yaml:"stream_header_timeout"`
 	StreamIdleTimeout      time.Duration `yaml:"stream_idle_timeout"`
 	StreamMaxDuration      time.Duration `yaml:"stream_max_duration"`
@@ -77,6 +78,7 @@ func Load() (Config, error) {
 		"request_body_read_timeout":      &cfg.RequestBodyReadTimeout,
 		"upstream_dial_timeout":          &cfg.UpstreamDialTimeout,
 		"upstream_tls_handshake_timeout": &cfg.TLSHandshakeTimeout,
+		"error_body_read_timeout":        &cfg.ErrorBodyReadTimeout,
 		"non_stream_timeout":             &cfg.NonStreamTimeout,
 		"client_write_timeout":           &cfg.ClientWriteTimeout,
 		"final_write_budget":             &cfg.FinalWriteBudget,

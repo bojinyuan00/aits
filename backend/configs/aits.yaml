@@ -7,6 +7,7 @@ stream_header_timeout: 60s
 stream_idle_timeout: 60s
 stream_max_duration: 10m
 non_stream_timeout: 80s
+error_body_read_timeout: 2s
 client_write_timeout: 5s
 final_write_budget: 500ms
 startup_sweep: true

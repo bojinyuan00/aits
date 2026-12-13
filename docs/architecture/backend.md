@@ -59,15 +59,15 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 
 **【建议】** 保留上述包，先在包内按职责分文件。例如排查“流中断后用量没记上”，可以依次检查 `sse` 有没有通过 `usage` 识别出有效用量、`relay` 收尾时有没有带上它、`store` 的事务有没有提交。这三个位置对应三个独立的问题，额外套用一组通用分层目录对这次排查帮助有限。
 
-以下是任务 04 时已有的文件，后续可随包内职责调整。
+以下是任务 06 时已有的文件，后续可随包内职责调整。
 
 | 包 | 主要文件 | 分工 |
 | --- | --- | --- |
 | `app` | `serve.go`、`database.go`、`manage.go` | 启停与就绪、数据库连接、管理命令装配。`httpserver` 只负责把就绪结果转为 HTTP 响应 |
 | `httpserver` | `router.go`、`writer.go` | Gin 路由与外层恢复、写出错误报告 |
-| `relay` | `relay.go`、`request.go`、`forward.go`、`nonstream.go`、`stream.go`、`finish.go` | 主流程、校验与改写、两种响应、统一收尾。超时、断流和取消复用同一个收尾入口 |
+| `relay` | `relay.go`、`request.go`、`forward.go`、`responsebody.go`、`httperror.go`、`nonstream.go`、`stream.go`、`finish.go` | 主流程、校验与改写、显式解压、提交前错误、两种响应、统一收尾。超时、断流和取消复用同一个收尾入口 |
 | `store` | `store.go`、`keys.go`、`requests.go` | 启动清扫、访问 Key 读写、请求预写、终态事务、一致快照。一次操作跨两张表时，事务仍完整留在一个操作内 |
-| `fakeupstream` | `server.go`、`scenario.go`、`stream.go` | 测试控制与观察、按场景构造响应，独立于生产转发逻辑 |
+| `fakeupstream` | `server.go`、`scenario.go`、`httperror.go`、`stream.go` | 测试控制与观察、按场景构造响应，独立于生产转发逻辑 |
 
 **【建议】** 文件名是定位示例。代码量小时可合并。只有一组逻辑有清晰的输入输出、能独立修改，且拆开后能减少调用方需要了解的细节时，才考虑新建包。新包要写清允许的依赖和现有测试如何覆盖它。
 
@@ -220,7 +220,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 
 - 使用标准库 `log/slog`，以 JSON 格式输出到标准输出，级别由配置决定。字段名固定，没有值的字段省略。
 - 每个网关请求在 `relay` 的收尾处写一条汇总日志，只在这一处写。字段包括 `request_id`、`endpoint`、`is_stream`、`status`、`http_status`、`outcome`、上游名称和耗时。终态写库失败或无法确认另写一条 ERROR 诊断日志，内容见持久化的写入时机。
-- 日志的内容限制见[持久化的数据保留与隐私](persistence.md#数据保留与隐私)。另外：访问 Key 明文、上游凭据和上游地址不进日志；不直接打印上游返回的或可能包含上游地址的错误对象。来自客户端的路径不原样记录：匹配到路由时记录路由模板，例如 `/v1/chat/completions`；没有匹配时只记录去掉查询串、限制长度后的路径。上游错误对象中提取的 `type`、`code` 等元数据同样限制长度。
+- 日志的内容限制见[持久化的数据保留与隐私](persistence.md#数据保留与隐私)。另外：访问 Key 明文、上游凭据和上游地址不进日志；不直接打印上游返回的或可能包含上游地址的错误对象。来自客户端的路径不原样记录：匹配到路由时记录路由模板，例如 `/v1/chat/completions`；没有匹配时只记录去掉查询串、限制长度后的路径。上游错误对象中提取的元数据同样限制长度。当前[错误体读取](relay.md#提交前的上游错误)只在汇总日志增加 `error_body_bytes`，不记录上游提供的错误字段。
 
 ### 配置
 
@@ -282,7 +282,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 写库故障注入用的触发器、开关表和序列，以 SQL 文件放在 `acceptance/sql/`，不进迁移目录。安装、授权和复位的要求见规格的测试切入点。
 - 用例名带场景矩阵的编号，例如 `test_b9_...`，验收报告能直接对应到规格中的场景。
 
-任务 05 时的验收工程如下。后续用例按对应任务加入，`sql/` 留到任务 11 创建。
+任务 06 时的验收工程如下。后续用例按对应任务加入，`sql/` 留到任务 11 创建。
 
 ```text
 acceptance/
@@ -296,7 +296,8 @@ acceptance/
 │   ├── test_nonstream.py    非流式转发、鉴权与查验命令
 │   ├── test_ingress.py      路由、请求校验与上传边界
 │   ├── test_stream.py       SSE、错误帧和写出失败
-│   └── test_usage.py        流式与非流式用量、有效份数和整数边界
+│   ├── test_usage.py        流式与非流式用量、有效份数和整数边界
+│   └── test_upstream_errors.py  提交前错误、重试头、错误体与非流式响应边界
 └── fixtures/fail.sql        G6 故意失败的迁移内容
 ```
 

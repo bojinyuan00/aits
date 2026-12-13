@@ -36,6 +36,8 @@ type exchange struct {
 	rowID                    int64
 	committed, streaming     bool
 	writeStage, writeFailure string
+	errorBodyBytes           int64
+	retryAfter               string
 }
 
 func (h *Handler) Handle(w http.ResponseWriter, r *http.Request, routeError apierror.Code) {

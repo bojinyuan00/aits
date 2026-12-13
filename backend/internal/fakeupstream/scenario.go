@@ -3,10 +3,13 @@ package fakeupstream
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 )
 
 type observation struct {
+	GzipAccepted bool            `json:"gzip_accepted"`
+	WireBytes    int             `json:"wire_bytes,omitempty"`
 	IncludeUsage bool            `json:"include_usage"`
 	StreamAccept bool            `json:"stream_accept"`
 	Cancelled    bool            `json:"cancelled"`
@@ -55,7 +58,7 @@ func (s *records) respond(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	info := observation{IncludeUsage: input.Options.Include, StreamAccept: r.Header.Get("Accept") == "text/event-stream", Model: input.Model, Extension: input.Extension, Protocol: r.Proto,
+	info := observation{GzipAccepted: r.Header.Get("Accept-Encoding") == "gzip", IncludeUsage: input.Options.Include, StreamAccept: r.Header.Get("Accept") == "text/event-stream", Model: input.Model, Extension: input.Extension, Protocol: r.Proto,
 		CredentialOK: r.Header.Get("Authorization") == "Bearer synthetic-only"}
 	for key := range r.Header {
 		info.Headers = append(info.Headers, key)
@@ -64,6 +67,10 @@ func (s *records) respond(w http.ResponseWriter, r *http.Request) {
 	info.Calls = s.runs[command.RunID].Calls + 1
 	s.runs[command.RunID] = info
 	s.mu.Unlock()
+	if strings.HasPrefix(command.Scenario, "c") {
+		s.httpCase(w, r, command.RunID, command.Scenario)
+		return
+	}
 	if input.Stream {
 		s.stream(w, r, command.RunID, command.Scenario)
 		return

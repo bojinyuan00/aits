@@ -73,6 +73,7 @@ def test_services(stack):
     ("AITS_UPSTREAM_PRIMARY_API_KEY", "", "missing upstream credential"),
     ("AITS_UPSTREAM_PRIMARY_BASE_URL", "invalid-private-url", "invalid upstream base url"),
     ("AITS_DB_OP_TIMEOUT", "0s", "invalid db_op_timeout"),
+    ("AITS_ERROR_BODY_READ_TIMEOUT", "0s", "invalid error_body_read_timeout"),
     ("AITS_LOG_LEVEL", "invalid-private-level", "invalid log_level"),
 ])
 def test_config_rejected(stack, name, value, reason):

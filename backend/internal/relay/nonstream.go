@@ -13,17 +13,21 @@ import (
 	"github.com/bojinyuan00/aits/backend/internal/usage"
 )
 
-// 暂用 1 MiB，任务 06 验证解压后的大小边界。
+// 按解压后的字节数计。多读一字节区分恰好到达上限和超限。
 const responseLimit = 1 << 20
 
-func (x *exchange) nonstream(ctx context.Context, body io.Reader) {
+func (x *exchange) nonstream(ctx context.Context, body *responseBody) {
 	data, err := io.ReadAll(io.LimitReader(body, responseLimit+1))
-	if err != nil {
-		x.transportError(ctx, err)
+	if len(data) > responseLimit || (err != nil && body.wire.err == nil) {
+		x.end(store.Failed, store.InvalidResponse, string(apierror.Upstream))
+		return
+	}
+	if body.wire.err != nil {
+		x.transportError(ctx, body.wire.err)
 		return
 	}
 	var fields map[string]json.RawMessage
-	if len(data) > responseLimit || !utf8.Valid(data) || json.Unmarshal(data, &fields) != nil ||
+	if !utf8.Valid(data) || json.Unmarshal(data, &fields) != nil ||
 		len(fields["choices"]) == 0 || fields["choices"][0] != '[' || sse.HasError(fields["error"]) {
 		x.end(store.Failed, store.InvalidResponse, string(apierror.Upstream))
 		return

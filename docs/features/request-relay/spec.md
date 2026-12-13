@@ -51,7 +51,7 @@ M01 交付一个本地运行的 AITS：Nginx 作为统一入口，Go 网关把�
 12. 作为开发者，我想在路径、方法或 `Content-Type` 不对时分别收到 404、405、415 的 JSON 错误，而不是 HTML 页面，这样 SDK 能正常解析错误。
 13. 作为开发者，我想在请求体超过 10 MiB 时收到 413 `request_too_large`，这样我知道要缩短上下文。
 14. 作为开发者，我想在上游拒绝我的参数时收到原状态码和 `upstream_invalid_request`，这样我知道问题出在请求内容上。
-15. 作为开发者，我想在上游限流时收到 429 和上游给出的合法 `Retry-After`，这样 SDK 能按上游的要求等待或放弃重试。
+15. 作为开发者，我想在上游限流时收到 429 和符合[重试头条件](#重试相关的响应头)的 `Retry-After`，这样 SDK 能按上游的要求等待或放弃重试。
 16. 作为开发者，我想在上游超时时收到 504 `upstream_timeout` 并带 `x-should-retry: false`，这样 SDK 不会自动重发代价很高的慢请求。
 17. 作为开发者，我想在上游鉴权失败时收到 502 `upstream_error` 而不是 401，这样我不会误以为自己的访问 Key 有问题。
 18. 作为开发者，我想在上游返回的内容不符合协议时，响应开始前收到 502 `upstream_error`，流开始后收到 `upstream_error` 错误帧，这样 SDK 抛出的是明确的错误，而不是解析失败。
@@ -117,7 +117,7 @@ M01 交付一个本地运行的 AITS：Nginx 作为统一入口，Go 网关把�
   - 错误体和错误帧的 `message` 附带 AITS 的 `x-request-id`。
   - 上游超时返回 504 时带 `x-should-retry: false`。
 - 2026-12-11 项目负责人在 [GPT 第二轮评审](../../../.scratch/reviews/gpt-m01-design-review-r2.md)后确认：
-  - 上游 429 的 `Retry-After` 合法值原样返回，不设上限，替代第一轮评审建议的 1 到 120 秒清洗。
+  - 上游 429 的 `Retry-After` 合法值原样返回，不设数值上限，替代第一轮评审建议的 1 到 120 秒清洗。字段长度按 2026-12-13 的修订执行。
   - 上游响应不符合协议时，上游调用尝试记为 `invalid_response`。
   - Go 使用 1.27 版本线并锁定补丁版本，见 [AGENTS.md 技术约定](../../../AGENTS.md#技术约定)。
   - M01 网关只用 HTTP/1.1 连接上游。
@@ -134,6 +134,7 @@ M01 交付一个本地运行的 AITS：Nginx 作为统一入口，Go 网关把�
   - 验收环境以白名单环境变量运行 Compose，并在启动前预检最终配置。
   - 规格先标 `needs-review`，确认后再改 `ready-for-agent`；确认前的方案按节标【建议】。
 - 2026-12-11 项目负责人审阅修订后的规格，确认其中全部【建议】条目，规格状态改为 `ready-for-agent`。包括规格审阅后新增的三项：上游调用尝试的结果值 `internal_error`、改写请求体放在写入处理中记录之前、TLS 握手单独设时限。
+- 2026-12-13 项目负责人确认[重试相关的响应头](#重试相关的响应头)与 [C3](#c-上游-http-错误) 修订。合法秒数不设数值上限，字段值超过 128 字节时省略该头，保留 429、错误码和请求标识。
 
 ### 模块划分
 
@@ -191,7 +192,7 @@ M01 交付一个本地运行的 AITS：Nginx 作为统一入口，Go 网关把�
 | 模型未开放 | 404 | `invalid_request_error` | `model_not_found` | 无 | |
 | 数据库不可用，或转发前写记录失败 | 503 | `server_error` | `service_unavailable` | 无 | 不能误报为 401 |
 | 上游 400、422 | 原状态码 | `invalid_request_error` | `upstream_invalid_request` | `http_error` | M01 只用通用说明 |
-| 上游 429 | 429 | `rate_limit_error` | `upstream_rate_limited` | `http_error` | `Retry-After` 规则见下文 |
+| 上游 429 | 429 | `rate_limit_error` | `upstream_rate_limited` | `http_error` | 按[重试头条件](#重试相关的响应头)返回 `Retry-After` |
 | 上游 408 | 504 | `server_error` | `upstream_timeout` | `http_error`，`status_code` 为 408 | 带 `x-should-retry: false`【已确认】 |
 | 网关的上游期限到期：建连或 TLS 握手超时、等待响应头超时、非流式整体超时 | 504 | `server_error` | `upstream_timeout` | `timeout` | 带 `x-should-retry: false`【已确认】 |
 | 上游 3xx、401、403、404、其他未列出的 4xx 和 5xx | 502 | `server_error` | `upstream_error` | `http_error` | 上游 401 不原样返回，否则客户端会误以为自己的 Key 有问题 |
@@ -244,7 +245,7 @@ Nginx 的读超时按[转发链路的预算公式](../../architecture/relay.md#�
 
 - **【已确认】** AITS 判定的上游超时返回 504 时带 `x-should-retry: false`，避免 SDK 重发代价高的慢请求。
 - **【已确认】** Nginx 自己的 504 同样带 `x-should-retry: false`。其他状态不设置 `x-should-retry`，交给 SDK 的默认规则。上游的 `x-should-retry` 和非标准的 `retry-after-ms` 都不转发。
-- **【已确认】** 上游 429 带 `Retry-After` 时，非负的十进制整数秒或合法的 HTTP 日期原样返回，不截断、不换算，包括 0 和超过 120 秒的值（依据：RFC 9110 `Retry-After`）。值不合法或出现多个时不返回。超过 120 秒时 SDK 会直接放弃重试，符合上游的要求；截断反而会让 SDK 提前重试，再次撞上限流。
+- **【已确认】** 上游 429 只有一个 `Retry-After`，去除两端 HTTP 可选空白后长度不超过 128 字节，且为非负十进制整数秒或合法 HTTP 日期时，按该值原样返回。秒数不设数值上限，不截断、不换算。超过 128 字节、非法或多值时省略该头，仍返回 429、`upstream_rate_limited` 和 AITS 的 `x-request-id`。包括 0 和超过 120 秒的合法秒数均适用（依据：RFC 9110 `Retry-After`）。超过 120 秒时 SDK 会直接放弃重试，截断反而会让 SDK 提前重试。
 
 ### 记录与查验
 
@@ -369,7 +370,7 @@ Nginx 的读超时按[转发链路的预算公式](../../architecture/relay.md#�
 | --- | --- | --- | --- | --- |
 | C1 | 上游参数错误 | 分别返回 400 和 422 | 原状态码，`upstream_invalid_request`，通用说明 | `failed` / `http_error` / `missing` |
 | C2 | 上游鉴权失败 | 返回 401 | 502 `upstream_error`，不暴露上游凭据问题 | `failed` / `http_error` / `missing` |
-| C3 | 上游限流 | 返回 429，`Retry-After` 分别为 0、120、121、600、3601、一个固定的未来 HTTP 日期、一个固定的过去 HTTP 日期（都用 RFC 9110 的首选格式）、非法值，以及两个独立的 `Retry-After` 头 | 429 `upstream_rate_limited`；合法值原样返回，非法值和多个值不返回 | `failed` / `http_error` / `missing` |
+| C3 | 上游限流 | 返回 429，`Retry-After` 分别为 0、120、121、600、3601、一个固定的未来 HTTP 日期、一个固定的过去 HTTP 日期（都用 RFC 9110 的首选格式）、非法值、两个独立的 `Retry-After` 头，以及 128、129、4096、16384 位纯数字 | 流式与非流式均返回 429 `upstream_rate_limited` 和 AITS 的 `x-request-id`。符合[重试头条件](#重试相关的响应头)的值（含 128 位）原样返回，129、4096、16384 位及非法值、多值均省略 | `failed` / `http_error` / `missing` |
 | C4 | 其他上游错误 | 分别返回 404、未列出的 4xx（如 418）和 500 | 502 `upstream_error` | `failed` / `http_error` / `missing` |
 | C5 | 上游 408 | 返回 408 | 504 `upstream_timeout`，带 `x-should-retry: false` | `failed` / `http_error` / `missing`，`status_code=408` |
 | C6 | 错误响应体很慢 | 返回 500 的响应头后极慢地发送响应体 | 502 `upstream_error`，不会因为响应体慢而变成 504；从假上游发出响应头起，到客户端收到错误为止，不超过 `error_body_read_timeout` 加余量 | `failed` / `http_error` / `missing` |

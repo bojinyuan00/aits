@@ -24,6 +24,9 @@ func (x *exchange) finish(parent context.Context, start time.Time) {
 	if result.Code != "" {
 		args = append(args, "error_code", result.Code)
 	}
+	if result.Outcome == store.HTTPError {
+		args = append(args, "error_body_bytes", x.errorBodyBytes)
+	}
 	if x.writeStage != "" {
 		args = append(args, "write_stage", x.writeStage, "write_failure", x.writeFailure)
 	}
@@ -69,7 +72,15 @@ func (x *exchange) complete(parent context.Context) {
 		}
 		return
 	}
+	status := code.Status()
 	switch code {
+	case apierror.UpstreamInvalid:
+		// 400 和 422 共用错误码，保留上游的原状态。
+		status = *x.result.UpstreamStatus
+	case apierror.RateLimited:
+		if x.retryAfter != "" {
+			x.w.Header().Set("Retry-After", x.retryAfter)
+		}
 	case apierror.Key:
 		x.w.Header().Set("WWW-Authenticate", "Bearer")
 	case apierror.Method:
@@ -77,7 +88,7 @@ func (x *exchange) complete(parent context.Context) {
 	case apierror.Timeout:
 		x.w.Header().Set("X-Should-Retry", "false")
 	}
-	x.send(code.Status(), code.Body(x.req.ID))
+	x.send(status, code.Body(x.req.ID))
 }
 
 // send 对每一帧重设写出期限。status 为 0 时仅写后续帧。

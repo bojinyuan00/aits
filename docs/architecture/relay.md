@@ -4,11 +4,11 @@
 
 本文的 Go 行为按 Go 1.27.5 标准库源码核对（版本选择见 [AGENTS.md 技术约定](../../AGENTS.md#技术约定)）。
 
-## 任务 04 时的实现范围
+## 任务 06 时的实现范围
 
-- [转发入口](../../backend/internal/relay/forward.go)已区分非流式和 SSE，检查 200、媒体类型和内容编码。上游非 2xx 中，408 映射为 504，其余暂按 502 返回，当前直接关闭错误响应体。[任务 06](../features/request-relay/issues/06-upstream-http-errors.md)负责补全错误映射、`Retry-After` 和受限错误体读取。非流式解压后响应暂限 1 MiB。
+- [转发入口](../../backend/internal/relay/forward.go)已区分非流式和 SSE，检查 200、媒体类型和内容编码。两种请求共用[提交前的上游错误](#提交前的上游错误)处理。非流式解压后响应暂限 1 MiB。
 - [流式处理](../../backend/internal/relay/stream.go)已接入响应头、空闲和总时长计时器。完整超时、流中故障、取消传播和单次调用防护仍需按[任务 07–10](layout.md#按任务找代码)逐项验收。提交前取消时的连接处理见[写出与恢复](backend.md#入口请求标识与写出)。
-- 下文记录完整的 M01 设计要求。已执行的场景和实测数字见[任务 04](../features/request-relay/issues/04-stream-relay.md#实施与验证)。
+- 下文记录完整的 M01 设计要求。已执行的场景和实测数字见[任务 04](../features/request-relay/issues/04-stream-relay.md#实施与验证)和[任务 06](../features/request-relay/issues/06-upstream-http-errors.md#实施与验证)。
 
 ## 处理顺序
 
@@ -26,8 +26,8 @@
 
 **【已确认】**
 
-- **发往上游**：应用只主动设置 `Content-Type: application/json`、`Accept`（流式为 `text/event-stream`）、`Authorization: Bearer <上游凭据>` 和固定的 `User-Agent`。`Host`、`Content-Length` 等由 Go 的 HTTP 层生成。客户端的 `Authorization`、`Cookie`、`Accept-Encoding`、`Idempotency-Key`、`X-Idempotency-Key` 和逐跳头一律不转发。
-- **压缩**：不手动设置 `Accept-Encoding`。这样 Go 的 `http.Transport` 会自行请求 gzip 并透明解压（`transport.go` 中 `requestedGzip` 的处理）。手动设置后就不再自动解压。上游返回网关没有请求的其他编码时，按上游响应不符合协议处理。
+- **发往上游**：应用只主动设置 `Content-Type: application/json`、`Accept`（流式为 `text/event-stream`）、`Accept-Encoding: gzip`、`Authorization: Bearer <上游凭据>` 和固定的 `User-Agent`。`Host`、`Content-Length` 等由 Go 的 HTTP 层生成。客户端的 `Authorization`、`Cookie`、`Accept-Encoding`、`Idempotency-Key`、`X-Idempotency-Key` 和逐跳头一律不转发。
+- **压缩**　2026-12-13 项目负责人确认改为[显式处理](../progress.md#任务-06-的编码与重试头)。[上游客户端](../../backend/internal/upstream/client.go)关闭 Transport 自动解压，自己声明接受 gzip。[响应体读取](../../backend/internal/relay/responsebody.go)只接受无编码头或单一 gzip（大小写不敏感），拒绝重复、合并和其他编码。第一次读取时才初始化解压器，确保流式提交和错误体计时不依赖首个压缩字节。解压器和 HTTP 响应体分别关闭。原因见[修正前实测](../features/request-relay/issues/06-upstream-http-errors.md#额外边界实测)。
 - **返回客户端**：应用设置的业务响应头有 AITS 的 `x-request-id`、`Content-Type`、SSE 的 `Cache-Control: no-cache`，以及[规格](../features/request-relay/spec.md#重试相关的响应头)中规定的 `Retry-After`、`x-should-retry`、401 的 `WWW-Authenticate: Bearer` 和 405 的 `Allow`。`Date`、`Transfer-Encoding` 这类协议头由 HTTP 层生成。SSE 响应另带 `X-Accel-Buffering: no`，它是给 Nginx 的控制头，Nginx 默认不把 `X-Accel-*` 转给客户端（`proxy_hide_header` 的默认行为）。不直接复制上游的响应头，上游自己的请求标识只写入数据库。对于尚未读完请求体的 HTTP/1.1 拦截，网关另设 `Connection: close`，避免复用该连接。
 - **响应中的 `model` 字段**：M01 原样返回上游模型名，不改写成对外模型名【已确认】。V1 前再决定是否改写。
 - **【建议】** 从上游响应头 `x-request-id` 取值写入 `upstream_request_id`。缺失、空值或多个同名值时留空。该值仅供内部对账，客户端响应和查验命令始终使用 AITS 自己的请求标识。
@@ -55,7 +55,7 @@
 
 **【已确认】** M01 目标是以下各项均可配置。最终默认值在实测真实上游后确定。
 
-现有取值见[网关配置](../../backend/configs/aits.yaml)、[常规 Compose](../../compose.yaml) 和[隔离验收覆盖](../../compose.acceptance.yaml)。验收时流式响应头、空闲、总时长分别为 5、6、45 秒，单次写出为 2 秒，终态写库为 500 毫秒。Nginx 读超时常规为 120 秒、验收为 30 秒。`error_body_read_timeout` 尚未加入配置，补齐后需按下方公式重新核算两套参数。
+现有取值见[网关配置](../../backend/configs/aits.yaml)、[常规 Compose](../../compose.yaml) 和[隔离验收覆盖](../../compose.acceptance.yaml)。验收时流式响应头、空闲、总时长分别为 5、6、45 秒，单次写出为 2 秒，终态写库为 500 毫秒。Nginx 读超时常规为 120 秒、验收为 30 秒。`error_body_read_timeout` 的常规初值为 2 秒，验收用 500 毫秒。按下方公式，常规环境三条路径的预算分别为 103、65、5.5 秒，验收为 15.5、8、2.5 秒。计入 5 秒余量后分别需至少 108 秒和 20.5 秒，两套配置均满足。
 
 | 名称 | 起点 | 终点 | 实现方式 |
 | --- | --- | --- | --- |
@@ -85,11 +85,20 @@
 
 **写出失败的观察。** 判断“网关完整写出了响应”和“写给客户端失败”都依赖写出错误。Gin 的 `ResponseWriter.Flush` 不返回错误；`http.ResponseController.Flush` 遇到只实现了 `http.Flusher` 的包装器时直接返回 `nil`（Go 1.27.5 `responsecontroller.go`）。实现时要拿到能报告错误的写出路径，不能只凭 `Write` 不报错就认定写出成功，数据可能在 Flush 时才失败。写出适配器由 `httpserver` 提供，要求见[后端代码结构与工程约定](backend.md#入口请求标识与写出)。[任务 04](../features/request-relay/issues/04-stream-relay.md#实施与验证)在真实连接上从 Write 观察到断开和写超时，汇总日志用 `write_stage` 和 `write_failure` 区分失败阶段与分类。本轮没有单独触发 Flush 失败。
 
+## 提交前的上游错误
+
+任务 06 已实现[规格的错误映射](../features/request-relay/spec.md#网关返回的错误)和[重试头规则](../features/request-relay/spec.md#重试相关的响应头)。两条转发路径在提交前共用以下步骤。
+
+1. [转发入口](../../backend/internal/relay/forward.go)记录上游原状态和响应头到达时间。非 2xx 由 [httpError](../../backend/internal/relay/httperror.go) 确定 `http_error` 和对外错误码。429 仅检查单个 `Retry-After` 值，去除两端空格和制表符后超过 128 字节即省略。纯数字按字符检查，避免整数溢出或丢失前导零。HTTP 日期按三种格式解析并回写比对，合法值沿用原文，由收尾逻辑统一写出。修改前超长数字头在 Nginx 的表现见[额外边界实测](../features/request-relay/issues/06-upstream-http-errors.md#额外边界实测)。
+2. 对已确定的 HTTP 错误，最多读取 64 KiB，gzip 按解压后的字节计。达到读取上限时先取消出站请求再关闭响应体。计时器到期也取消出站请求，使阻塞的读取返回。遇到 101 或编码不受支持时不读取错误体，保留根据 HTTP 状态确定的分类。读取失败、超时或达到上限都不改变分类。按[已确认的日志策略](../progress.md#任务-06-的编码与重试头)丢弃正文，汇总日志只增加实际读取字节数 `error_body_bytes`，不采信上游的错误消息、类型或错误码。
+3. 返回前统一先取消上游请求再关闭 HTTP 响应体，覆盖错误体解码失败、编码不受支持、媒体类型不符和响应超限等提前退出路径。实测见[任务 06](../features/request-relay/issues/06-upstream-http-errors.md#增量复核与最终回归)。[统一收尾](../../backend/internal/relay/finish.go)通过 [apierror](../../backend/internal/apierror/error.go) 写出 JSON。400 和 422 共用错误码，HTTP 状态按原值写出。上游 408 对外为 504，尝试仍记录原状态。上游的重试指示头不参与网关决策。
+4. 收到 2xx 时，要求 200、单一且匹配的媒体类型、编码符合[请求头约定](#请求头)。检查失败不提交成功响应，按 `invalid_response` 收尾。
+
 ## 流式响应
 
 **【已确认】**
 
-- **提交条件。** 上游状态码是 200，且 `Content-Type` 用 `mime.ParseMediaType` 解析后是 `text/event-stream`（大小写不敏感，允许参数），才向客户端发送 200、`x-request-id` 和防缓冲头，并立即 Flush。其他 2xx，例如 201、204、206，按上游响应不符合协议处理。非 2xx 按错误映射返回。错误响应体只在 `error_body_read_timeout` 内读取至多 64 KiB，从中提取有界、非敏感的元数据写入日志（例如上游错误对象的 `type` 和 `code`），不记录原始响应体，然后关闭。慢速或超长的错误响应体不会改变已经确定的错误分类。
+- **提交条件。** 上游状态码是 200，且 `Content-Type` 用 `mime.ParseMediaType` 解析后是 `text/event-stream`（大小写不敏感，允许参数），才向客户端发送 200、`x-request-id` 和防缓冲头，并立即 Flush。其他 2xx，例如 201、204、206，按上游响应不符合协议处理。非 2xx 按错误映射返回。只从错误体提取有界、非敏感的日志元数据，不记录原文。读取限制见[提交前的上游错误](#提交前的上游错误)。
 - **分工。** `relay` 负责读取和关闭上游响应体，逐段把字节交给 `sse`，在读取结束或出错时通知它。`sse` 只做校验和分帧，返回可转发的内容、结束原因和用量。计时、取消、写出及写库由 `relay` 负责。它根据第一个结束原因统一写出至多一个错误帧，帧中带 AITS 的 `x-request-id`。
 - **逐行校验。** `sse` 跨批次拼接不完整的行，识别 LF、CRLF 和 CR，包括 CR 与 LF 分两次到达的情况。单行和单个事件都设上限（任务 04 暂用 1 MiB，最终值待验证）。当前实现按 UTF-8 字节计，不含行尾和分隔空行。事件内的注释和未知字段计入事件总数。**每一行先检查是否为合法 UTF-8**，包括注释行和字段行，不合法就按坏事件处理。
 - **按事件分帧。** 空行表示一个事件结束。**事件完整后才写给客户端**，半个事件不写出。否则上游截断后补发的错误帧会和半个事件拼在一起，SDK 会先报 JSON 解码错误。
@@ -119,4 +128,5 @@
 
 - **提交条件。** 上游状态码是 200 且媒体类型是 `application/json`，才读取响应体。响应体在解压后限制大小，具体上限待定，并受 `non_stream_timeout` 约束。读完后检查最小结构：顶层是 JSON 对象、没有真值 `error` 字段、`choices` 是数组。不满足时返回 502，上游调用尝试记为 `invalid_response`。缺少 `usage` 和出现扩展字段都允许。非 2xx 和其他 2xx 的处理与流式相同。
 - **提交与结束顺序。** 检查通过后，不设置 `Content-Length`，写出完整响应体并 Flush，响应因此以分块传输发出。然后在 `final_write_budget` 内完成终态写库，再让处理函数返回，HTTP 层随后发送结束块。如果带 `Content-Length` 一次写完，客户端读够字节数就认为响应结束，无法保证终态先入库。写出期限的处理与流式相同。读取中途失败或超时时还没提交，可以返回干净的 502 或 504。
+- **当前实现。** [非流式检查](../../backend/internal/relay/nonstream.go)在暂定的 1 MiB 上限外多读一个字节。恰好到达上限且读到正常结尾时继续检查，超限、gzip 头或校验和错误、压缩数据损坏、非法 UTF-8 或 JSON 结构错误记为 `invalid_response`。解压前单独记录 HTTP 读取错误。HTTP 正常结束、gzip 意外结束时记为 `invalid_response`。HTTP 本身提前断开时记为 `connection_error`，即使已经读到能单独解析的 JSON 也不提交成功或提取用量。正式上限仍[待拍板](../features/request-relay/spec.md#未定事项)。
 - 用量从响应 JSON 的 `usage` 字段提取，规则与流式相同。

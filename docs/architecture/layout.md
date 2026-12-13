@@ -49,7 +49,7 @@ V1 起，用户打开网页，再用登录会话查询用量
 | [03 入口拦截](../features/request-relay/issues/03-ingress-rejections.md) | `deploy/nginx/`、`httpserver`、`relay` | 区分 Nginx 自己的响应和到达网关后的拦截 |
 | [04 流式转发](../features/request-relay/issues/04-stream-relay.md) | `sse`、`relay`、`httpserver` | `sse` 解析字节，`relay` 写出和收尾，真实连接验证适配器 |
 | [05 用量](../features/request-relay/issues/05-usage-cases.md) | `usage`、`sse`、`relay` | 流式和非流式共用提取规则，经查验命令核对结果 |
-| [06 上游错误](../features/request-relay/issues/06-upstream-http-errors.md) | `relay`、`apierror` | 错误体读取时限和大小限制在这里处理 |
+| [06 上游错误](../features/request-relay/issues/06-upstream-http-errors.md) | `relay`、`upstream`、`apierror`、`config`、`fakeupstream` | 错误体受时间和字节数双重限制，非流式响应按解压后的大小检查 |
 | [07 超时](../features/request-relay/issues/07-timeouts.md) | `config`、`upstream`、`relay`、`deploy/nginx/` | 对照[各时限的起止点](relay.md#超时与期限)，避免两处计时 |
 | [08 流中异常](../features/request-relay/issues/08-stream-failures.md) | `sse`、`relay` | 坏事件的识别和向客户端写错误帧分开 |
 | [09 客户端取消](../features/request-relay/issues/09-client-cancel.md) | `relay`、`upstream`、`fakeupstream` | 在假上游观察取消，经过真实 Nginx 测量 |
@@ -58,7 +58,7 @@ V1 起，用户打开网页，再用登录会话查询用量
 | [12 重启和停止](../features/request-relay/issues/12-restart-and-shutdown.md) | `app`、`relay`、`store`、根目录 Compose | `app` 管进程，单个请求继续用 04 的收尾流程 |
 | [13 真实联调](../features/request-relay/issues/13-real-upstream-trial.md) | 任务内的实施与验证记录 | 获准后人工执行，真实凭据和调用不进入自动验收 |
 
-### 01–05 已有的验收入口
+### 01–06 已有的验收入口
 
 | 要核对的行为 | 用例 | 相关实现 |
 | --- | --- | --- |
@@ -67,6 +67,7 @@ V1 起，用户打开网页，再用登录会话查询用量
 | B4–B9、B13、B14 和提交前半关闭 | [test_ingress.py](../../acceptance/tests/test_ingress.py) | [Nginx 上传检查](../../deploy/nginx/upload.js)、[网关读体与校验](../../backend/internal/relay/request.go) |
 | A2、A3、D11、D13 和真实连接写出 | [test_stream.py](../../acceptance/tests/test_stream.py) | [流式处理](../../backend/internal/relay/stream.go)、[统一收尾](../../backend/internal/relay/finish.go)、[分帧单测](../../backend/internal/sse/decoder_test.go) |
 | A5、A6、A8–A13 的用量输入与查验 | [test_usage.py](../../acceptance/tests/test_usage.py) | [用量提取、写库与查验路径](#已有的用量处理路径) |
+| C1–C9 上游错误与非流式响应检查 | [test_upstream_errors.py](../../acceptance/tests/test_upstream_errors.py) | [错误映射和受限读取](../../backend/internal/relay/httperror.go)、[错误体](../../backend/internal/apierror/error.go)、[编码检查与解压](../../backend/internal/relay/responsebody.go)、[非流式检查](../../backend/internal/relay/nonstream.go)、[假上游](../../backend/internal/fakeupstream/httperror.go) |
 
 ### 已有的用量处理路径
 

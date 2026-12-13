@@ -8,19 +8,21 @@ import (
 type Code string
 
 const (
-	Route       Code = "route_not_found"
-	Method      Code = "method_not_allowed"
-	Media       Code = "unsupported_media_type"
-	Key         Code = "invalid_api_key"
-	TooLarge    Code = "request_too_large"
-	ReadTimeout Code = "request_timeout"
-	Invalid     Code = "invalid_request"
-	Model       Code = "model_not_found"
-	Database    Code = "service_unavailable"
-	Interrupted Code = "stream_interrupted"
-	Timeout     Code = "upstream_timeout"
-	Upstream    Code = "upstream_error"
-	Internal    Code = "internal_error"
+	Route           Code = "route_not_found"
+	Method          Code = "method_not_allowed"
+	Media           Code = "unsupported_media_type"
+	Key             Code = "invalid_api_key"
+	TooLarge        Code = "request_too_large"
+	ReadTimeout     Code = "request_timeout"
+	Invalid         Code = "invalid_request"
+	Model           Code = "model_not_found"
+	Database        Code = "service_unavailable"
+	Interrupted     Code = "stream_interrupted"
+	Timeout         Code = "upstream_timeout"
+	UpstreamInvalid Code = "upstream_invalid_request"
+	RateLimited     Code = "upstream_rate_limited"
+	Upstream        Code = "upstream_error"
+	Internal        Code = "internal_error"
 )
 
 func (code Code) Status() int {
@@ -37,7 +39,9 @@ func (code Code) Status() int {
 		return 413
 	case ReadTimeout:
 		return 408
-	case Invalid:
+	case RateLimited:
+		return 429
+	case Invalid, UpstreamInvalid:
 		return 400
 	case Database:
 		return 503
@@ -52,7 +56,9 @@ func (code Code) Status() int {
 
 func (code Code) Body(id string) []byte {
 	kind := "invalid_request_error"
-	if code.Status() >= 500 {
+	if code == RateLimited {
+		kind = "rate_limit_error"
+	} else if code.Status() >= 500 {
 		kind = "server_error"
 	}
 	msg := strings.ReplaceAll(string(code), "_", " ")
