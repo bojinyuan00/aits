@@ -16,7 +16,7 @@ uv run --project acceptance --locked python acceptance/harness/compose.py up
 
 就绪后输出 `up 通过`。入口探测会产生一条带请求标识的 404 拦截记录，详见[验收环境](docs/architecture/runtime.md#验收环境)。
 
-运行已有的全套黑盒用例，覆盖启动、迁移失败恢复、Key 管理、非流式转发、入口校验、上传边界、SSE、用量提取和上游错误处理。测试会重启验收服务，请串行运行。
+运行已有的全套黑盒用例，覆盖启动、迁移失败恢复、Key 管理、非流式转发、入口校验、上传边界、SSE、用量提取、上游错误处理和各阶段超时。测试会重启验收服务，请串行运行。
 
 ```sh
 uv run --project acceptance --locked pytest -q acceptance
@@ -29,6 +29,8 @@ uv run --project acceptance --locked pytest -q acceptance
 核对缺失、零值、坏值和重复用量时，运行 `uv run --project acceptance --locked pytest -q acceptance/tests/test_usage.py`。用例逐项比对客户端收到的用量和 `aits request show` 的结果。非流式缺失用量 A7 仍在 `test_nonstream.py`。
 
 核对上游 HTTP 错误、重试头、错误体读取和非流式响应边界时，运行 `uv run --project acceptance --locked pytest -qs acceptance/tests/test_upstream_errors.py`。C6 会打印静默、持续滴流、压缩滴流和达到上限后的实测耗时，单位为毫秒。测试方法和结果见[任务 06](docs/features/request-relay/issues/06-upstream-http-errors.md#实施与验证)。
+
+验证保活与超时时，运行 `uv run --project acceptance --locked pytest -qs acceptance/tests/test_timeouts.py`。D3a、D3b 和 D15 自动切换配置并恢复，须独占隔离项目。单独复跑 D15 可指定 `'acceptance/tests/test_timeouts.py::test_timeout[d15]'`。计时输出列和应满足的区间见[任务 07](docs/features/request-relay/issues/07-timeouts.md#实施与验证)。若本机有多个 uv 版本，使用 `uv --version` 核对项目锁定版本。
 
 测试结束后可用 `uv run --project acceptance --locked python acceptance/harness/compose.py down` 下线，保留验收卷。端口、数据卷和故障场景见[验收环境](docs/architecture/runtime.md#验收环境)。
 

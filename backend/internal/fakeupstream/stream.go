@@ -17,9 +17,9 @@ func (s *records) state(id string, waiting, cancelled bool) {
 func streamUsage(scenario string) []string {
 	const first = `{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":1}}`
 	switch scenario {
-	case "a2", "a3", "d11", "d13", "headers_first", "pressure":
+	case "a2", "a3", "a4", "d11", "d13", "headers_first", "pressure":
 		return []string{`{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":0,"bad":-1},"completion_tokens_details":{"reasoning_tokens":2},"private":{"bad":1}}`}
-	case "a5", "a6", "partial", "bad_event":
+	case "d4", "d5", "d14", "a5", "a6", "partial", "bad_event":
 		return []string{}
 	case "a10_same":
 		return []string{first, first}
@@ -47,6 +47,26 @@ func (s *records) stream(w http.ResponseWriter, r *http.Request, id, scenario st
 	const done = "data: [DONE]\n\n"
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("X-Request-Id", "synthetic-stream-id")
+	w.Header().Set("X-Private", "private-marker")
+	switch scenario {
+	case "d1", "d15":
+		s.silent(r, id)
+		return
+	case "d16":
+		if http.NewResponseController(w).Flush() == nil {
+			s.silent(r, id)
+		}
+		return
+	case "d5":
+		// 总时长包括等头，刻意把起点与首帧拉开。
+		if !pause(r, 600*time.Millisecond) {
+			return
+		}
+	case "d4":
+		if http.NewResponseController(w).Flush() != nil || !pause(r, 600*time.Millisecond) {
+			return
+		}
+	}
 	if scenario == "wrong_type" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
@@ -87,6 +107,23 @@ func (s *records) stream(w http.ResponseWriter, r *http.Request, id, scenario st
 		return
 	}
 	switch scenario {
+	case "a4":
+		for range 17 {
+			if !pause(r, time.Second) || !send(": keep-alive\n") {
+				return
+			}
+		}
+	case "d4":
+		s.silent(r, id)
+		return
+	case "d5":
+		if pause(r, 500*time.Millisecond) {
+			s.repeat(w, r, id, first, 500*time.Millisecond)
+		}
+		return
+	case "d14":
+		s.repeat(w, r, id, "d", 100*time.Millisecond)
+		return
 	case "a3":
 		select {
 		case <-time.After(3 * time.Second):
@@ -109,7 +146,7 @@ func (s *records) stream(w http.ResponseWriter, r *http.Request, id, scenario st
 		send("event: error\ndata: private-marker\n\n")
 		return
 	}
-	if !send(second) {
+	if scenario != "a4" && !send(second) {
 		return
 	}
 	for _, value := range usages {

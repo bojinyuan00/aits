@@ -39,7 +39,7 @@ def calls():
 def request_summary(stack, request_id, key, run):
     logs = stack.logs("gateway")
     for marker in (key, run, "private-marker", "secret-type", "secret-code",
-                   "synthetic-only", "fake-upstream:8081",
+                   "synthetic-only", "fake-upstream",
                    "synthetic answer", "ignored-marker", "Authorization", "fake-stream",
                    "synthetic-stream-id", "stream-extension-marker", "chat.completion.chunk"):
         if marker and marker in logs:

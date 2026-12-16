@@ -24,6 +24,9 @@ func (x *exchange) finish(parent context.Context, start time.Time) {
 	if result.Code != "" {
 		args = append(args, "error_code", result.Code)
 	}
+	if x.timeoutPhase != "" {
+		args = append(args, "timeout_phase", x.timeoutPhase)
+	}
 	if result.Outcome == store.HTTPError {
 		args = append(args, "error_body_bytes", x.errorBodyBytes)
 	}
@@ -68,7 +71,7 @@ func (x *exchange) complete(parent context.Context) {
 	code := apierror.Code(x.result.Code)
 	if x.committed {
 		if x.streaming && parent.Err() == nil && x.writeStage == "" {
-			x.send(0, code.Frame(x.req.ID))
+			x.send(parent, 0, code.Frame(x.req.ID))
 		}
 		return
 	}
@@ -88,14 +91,14 @@ func (x *exchange) complete(parent context.Context) {
 	case apierror.Timeout:
 		x.w.Header().Set("X-Should-Retry", "false")
 	}
-	x.send(status, code.Body(x.req.ID))
+	x.send(parent, status, code.Body(x.req.ID))
 }
 
 // send 对每一帧重设写出期限。status 为 0 时仅写后续帧。
-func (x *exchange) send(status int, body []byte) bool {
+func (x *exchange) send(ctx context.Context, status int, body []byte) bool {
 	ctrl := http.NewResponseController(x.w)
 	if err := ctrl.SetWriteDeadline(time.Now().Add(x.h.cfg.ClientWriteTimeout)); err != nil {
-		return x.writeFailed("deadline", err)
+		return x.writeFailed(ctx, "deadline", err)
 	}
 	if status != 0 {
 		if x.streaming && status == http.StatusOK {
@@ -111,20 +114,25 @@ func (x *exchange) send(status int, body []byte) bool {
 	}
 	if len(body) > 0 {
 		if _, err := x.w.Write(body); err != nil {
-			return x.writeFailed("write", err)
+			return x.writeFailed(ctx, "write", err)
 		}
 	}
 	if err := ctrl.Flush(); err != nil {
-		return x.writeFailed("flush", err)
+		return x.writeFailed(ctx, "flush", err)
 	}
 	return true
 }
 
-func (x *exchange) writeFailed(stage string, err error) bool {
+func (x *exchange) writeFailed(ctx context.Context, stage string, err error) bool {
 	x.writeStage, x.writeFailure = stage, store.ClientCancelled
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		x.writeFailure = store.ClientWriteTimeout
+	}
+	// 普通帧阻塞期间上游期限可能先到。已完成的上游和错误帧沿用既有结果。
+	if x.result.Status == "" && x.result.Outcome == "" && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		x.cancelled(ctx)
+		return false
 	}
 	outcome := store.Cancelled
 	if x.result.Outcome == store.Completed {

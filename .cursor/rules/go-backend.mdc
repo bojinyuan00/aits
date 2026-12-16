@@ -24,7 +24,7 @@ alwaysApply: false
 ## 编码
 
 - 需要调用方判断底层原因时用 `%w` 包装，内部驱动错误在包边界映射；用 `errors.Is`/`errors.As` 判断；对外错误只经 `apierror` 输出。
-- `ctx` 作为第一个参数，不存进结构体；谁创建 context 谁取消，谁启动 goroutine 谁回收；终态写入用 `context.WithoutCancel` 加写库预算；同一个时限只在一处设置。
+- `ctx` 作为第一个参数，不存进结构体；谁创建 context 谁取消，谁启动 goroutine 谁回收；终态写入用 `context.WithoutCancel` 加写库预算；同一个时限只在一处设置。计时器只取消出站上下文，停止时等待已触发的回调退出。请求协程保留首个原因。SSE 头 Flush 后开始计算空闲，完整事件或独立注释 Flush 成功才重置，最长时长独立生效。
 - 日志用 `log/slog` JSON，汇总日志只在 `relay` 收尾处写一条。禁止记录正文、完整请求头、访问 Key 明文、上游凭据、上游地址、配置内容和未经处理的上游错误对象。当前上游 HTTP 错误体只记有界的读取字节数。
 - 状态值、结束原因和错误码定义为常量，取值与 `docs/architecture/persistence.md` 和规格一致。
 - 领域命名跟 `GLOSSARY.md`：`AccessKey`、`GatewayRequest`、`UpstreamAttempt`、`Usage`、`UsageStatus`。

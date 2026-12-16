@@ -4,11 +4,11 @@
 
 本文的 Go 行为按 Go 1.27.5 标准库源码核对（版本选择见 [AGENTS.md 技术约定](../../AGENTS.md#技术约定)）。
 
-## 任务 06 时的实现范围
+## 任务 07 时的实现范围
 
 - [转发入口](../../backend/internal/relay/forward.go)已区分非流式和 SSE，检查 200、媒体类型和内容编码。两种请求共用[提交前的上游错误](#提交前的上游错误)处理。非流式解压后响应暂限 1 MiB。
-- [流式处理](../../backend/internal/relay/stream.go)已接入响应头、空闲和总时长计时器。完整超时、流中故障、取消传播和单次调用防护仍需按[任务 07–10](layout.md#按任务找代码)逐项验收。提交前取消时的连接处理见[写出与恢复](backend.md#入口请求标识与写出)。
-- 下文记录完整的 M01 设计要求。已执行的场景和实测数字见[任务 04](../features/request-relay/issues/04-stream-relay.md#实施与验证)和[任务 06](../features/request-relay/issues/06-upstream-http-errors.md#实施与验证)。
+- [流式处理](../../backend/internal/relay/stream.go)已接入响应头、空闲和总时长计时器。阶段超时和保活见[任务 07](../features/request-relay/issues/07-timeouts.md#实施与验证)。流中故障、主动取消传播和单次调用防护仍需按[任务 08–10](layout.md#按任务找代码)逐项验收。提交前取消时的连接处理见[写出与恢复](backend.md#入口请求标识与写出)。
+- 下文记录完整的 M01 设计要求。此前已执行的场景和实测数字见[任务 04](../features/request-relay/issues/04-stream-relay.md#实施与验证)和[任务 06](../features/request-relay/issues/06-upstream-http-errors.md#实施与验证)。
 
 ## 处理顺序
 
@@ -55,7 +55,7 @@
 
 **【已确认】** M01 目标是以下各项均可配置。最终默认值在实测真实上游后确定。
 
-现有取值见[网关配置](../../backend/configs/aits.yaml)、[常规 Compose](../../compose.yaml) 和[隔离验收覆盖](../../compose.acceptance.yaml)。验收时流式响应头、空闲、总时长分别为 5、6、45 秒，单次写出为 2 秒，终态写库为 500 毫秒。Nginx 读超时常规为 120 秒、验收为 30 秒。`error_body_read_timeout` 的常规初值为 2 秒，验收用 500 毫秒。按下方公式，常规环境三条路径的预算分别为 103、65、5.5 秒，验收为 15.5、8、2.5 秒。计入 5 秒余量后分别需至少 108 秒和 20.5 秒，两套配置均满足。
+现有取值见[网关配置](../../backend/configs/aits.yaml)、[常规 Compose](../../compose.yaml) 和[隔离验收覆盖](../../compose.acceptance.yaml)。验收时流式响应头、空闲、总时长分别为 2、4、24 秒，拨号、TLS 握手和非流式整体分别为 1、0.75、3 秒，单次写出为 2 秒，终态写库为 500 毫秒。Nginx 读超时常规为 120 秒、验收为 16 秒（[D15](runtime.md#验收环境) 单独用 750 毫秒）。`error_body_read_timeout` 的常规初值为 2 秒，验收用 500 毫秒。按下方公式，常规环境三条路径的预算分别为 103、65、5.5 秒，验收为 10.5、6、2.5 秒。计入 5 秒余量后分别需至少 108 秒和 15.5 秒，两套配置均满足。
 
 | 名称 | 起点 | 终点 | 实现方式 |
 | --- | --- | --- | --- |
@@ -66,10 +66,14 @@
 | `stream_header_timeout` | 流式请求调用 `Do` | 收到上游响应头 | 每个请求一个计时器，覆盖连接池排队、建连、TLS 和写出请求，收到响应头后停止。不使用 `Transport.ResponseHeaderTimeout`，它不覆盖排队和建连 |
 | `stream_idle_timeout` | 提交响应头并 Flush 的时刻；之后每次成功写出完整事件或独立注释时重新计时 | 下一次成功写出 | 按网关的输出计时，而不是按收到上游字节计时：上游一点点发送却迟迟凑不成完整事件时，同样会超时。首段到达之前也受它约束 |
 | `stream_max_duration` | 流式请求调用 `Do` | 流结束 | 请求上下文的截止时间 |
-| `non_stream_timeout` | 非流式请求调用 `Do` | 读完上游响应体 | `context.WithTimeout` |
+| `non_stream_timeout` | 非流式请求调用 `Do` | 读完上游响应体 | `context.WithTimeoutCause` |
 | `error_body_read_timeout` | 收到上游非 2xx 响应头 | 读完至多 64 KiB 错误响应体或放弃 | 只用于提取日志元数据，到期即关闭响应体 |
 | `client_write_timeout` | 每次向客户端写出 | 写出并 Flush 完成 | `ResponseController.SetWriteDeadline`，每次写之前重新设置 |
 | `final_write_budget` | 开始终态写库 | 写库完成或放弃，含重试 | 解绑客户端取消的独立上下文，建议 500 毫秒 |
+
+**任务 07 的计时实现**　[出站客户端](../../backend/internal/upstream/client.go)先构造不可重放的请求。拨号和握手仍分别由 Dialer 和 Transport 限制，不设置 Client.Timeout 或 Transport.ResponseHeaderTimeout。[转发入口](../../backend/internal/relay/forward.go)紧邻 Do 设置非流式整体或流式总期限。非流式成功读完就解除上游期限，后续校验和写出不占用读取预算。流式等头另设[可停止的计时器](../../backend/internal/relay/timeout.go)，Do 返回即停。有效的 SSE 头提交并 Flush 成功后，[流式处理](../../backend/internal/relay/stream.go)才启动空闲计时。
+
+计时回调只取消出站上下文。停止计时器时，若回调已开始则等它退出，不复用已触发的计时器。只有转发完整事件或独立注释并 Flush 成功才重置空闲时限，收到零散字节、解析未完成、丢弃事件都不重置。总期限不随之重置。请求协程在读取、解码和写出失败时检查取消原因，按[统一收尾](../../backend/internal/relay/finish.go)处理。普通帧写出阻塞时若出站上下文已先因期限到期取消，后续 Write 或 Flush 失败保留超时终态，写出失败信息单独记录，不能再补发错误帧。若先检测到写出超时则按 client_write_timeout 收尾。已判定的 HTTP 错误不受后续错误体读取超时影响。已正常结束的上游即使最后写出失败仍记 completed。
 
 **结束原因只认第一个。** 客户端断开、网关期限到期、上游出错、客户端写失败和网关停止可能同时发生。网关在内存中为每个网关请求只记录第一个被检测到的结束原因，之后发生的不覆盖它，终态按这个原因写库。各种结束原因对应的终态见[规格的结束原因与终态](../features/request-relay/spec.md#结束原因与终态)。
 
@@ -90,7 +94,7 @@
 任务 06 已实现[规格的错误映射](../features/request-relay/spec.md#网关返回的错误)和[重试头规则](../features/request-relay/spec.md#重试相关的响应头)。两条转发路径在提交前共用以下步骤。
 
 1. [转发入口](../../backend/internal/relay/forward.go)记录上游原状态和响应头到达时间。非 2xx 由 [httpError](../../backend/internal/relay/httperror.go) 确定 `http_error` 和对外错误码。429 仅检查单个 `Retry-After` 值，去除两端空格和制表符后超过 128 字节即省略。纯数字按字符检查，避免整数溢出或丢失前导零。HTTP 日期按三种格式解析并回写比对，合法值沿用原文，由收尾逻辑统一写出。修改前超长数字头在 Nginx 的表现见[额外边界实测](../features/request-relay/issues/06-upstream-http-errors.md#额外边界实测)。
-2. 对已确定的 HTTP 错误，最多读取 64 KiB，gzip 按解压后的字节计。达到读取上限时先取消出站请求再关闭响应体。计时器到期也取消出站请求，使阻塞的读取返回。遇到 101 或编码不受支持时不读取错误体，保留根据 HTTP 状态确定的分类。读取失败、超时或达到上限都不改变分类。按[已确认的日志策略](../progress.md#任务-06-的编码与重试头)丢弃正文，汇总日志只增加实际读取字节数 `error_body_bytes`，不采信上游的错误消息、类型或错误码。
+2. 对已确定的 HTTP 错误，最多读取 64 KiB，gzip 按解压后的字节计。达到读取上限时先取消出站请求再关闭响应体。计时器到期也取消出站请求，使阻塞的读取返回。`error_body_read_timeout` 是上限，非流式整体或流式总期限的剩余时间更短时，错误体读取也会提前结束。提交前的 Nginx 预算仍按公式保守相加。遇到 101 或编码不受支持时不读取错误体，保留根据 HTTP 状态确定的分类。读取失败、超时或达到上限都不改变分类。按[已确认的日志策略](../progress.md#任务-06-的编码与重试头)丢弃正文，汇总日志只增加实际读取字节数 `error_body_bytes`，不采信上游的错误消息、类型或错误码。
 3. 返回前统一先取消上游请求再关闭 HTTP 响应体，覆盖错误体解码失败、编码不受支持、媒体类型不符和响应超限等提前退出路径。实测见[任务 06](../features/request-relay/issues/06-upstream-http-errors.md#增量复核与最终回归)。[统一收尾](../../backend/internal/relay/finish.go)通过 [apierror](../../backend/internal/apierror/error.go) 写出 JSON。400 和 422 共用错误码，HTTP 状态按原值写出。上游 408 对外为 504，尝试仍记录原状态。上游的重试指示头不参与网关决策。
 4. 收到 2xx 时，要求 200、单一且匹配的媒体类型、编码符合[请求头约定](#请求头)。检查失败不提交成功响应，按 `invalid_response` 收尾。
 

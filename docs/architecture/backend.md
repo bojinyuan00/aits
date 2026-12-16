@@ -59,15 +59,15 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 
 **【建议】** 保留上述包，先在包内按职责分文件。例如排查“流中断后用量没记上”，可以依次检查 `sse` 有没有通过 `usage` 识别出有效用量、`relay` 收尾时有没有带上它、`store` 的事务有没有提交。这三个位置对应三个独立的问题，额外套用一组通用分层目录对这次排查帮助有限。
 
-以下是任务 06 时已有的文件，后续可随包内职责调整。
+以下是任务 07 时已有的文件，后续可随包内职责调整。
 
 | 包 | 主要文件 | 分工 |
 | --- | --- | --- |
 | `app` | `serve.go`、`database.go`、`manage.go` | 启停与就绪、数据库连接、管理命令装配。`httpserver` 只负责把就绪结果转为 HTTP 响应 |
 | `httpserver` | `router.go`、`writer.go` | Gin 路由与外层恢复、写出错误报告 |
-| `relay` | `relay.go`、`request.go`、`forward.go`、`responsebody.go`、`httperror.go`、`nonstream.go`、`stream.go`、`finish.go` | 主流程、校验与改写、显式解压、提交前错误、两种响应、统一收尾。超时、断流和取消复用同一个收尾入口 |
+| `relay` | `relay.go`、`request.go`、`forward.go`、`responsebody.go`、`httperror.go`、`nonstream.go`、`stream.go`、`timeout.go`、`finish.go` | 主流程、校验与改写、显式解压、提交前错误、两种响应、阶段计时、统一收尾。超时、断流和取消复用同一个收尾入口 |
 | `store` | `store.go`、`keys.go`、`requests.go` | 启动清扫、访问 Key 读写、请求预写、终态事务、一致快照。一次操作跨两张表时，事务仍完整留在一个操作内 |
-| `fakeupstream` | `server.go`、`scenario.go`、`httperror.go`、`stream.go` | 测试控制与观察、按场景构造响应，独立于生产转发逻辑 |
+| `fakeupstream` | `server.go`、`scenario.go`、`httperror.go`、`stream.go`、`timeout.go` | 测试控制与观察、按场景构造响应，独立于生产转发逻辑 |
 
 **【建议】** 文件名是定位示例。代码量小时可合并。只有一组逻辑有清晰的输入输出、能独立修改，且拆开后能减少调用方需要了解的细节时，才考虑新建包。新包要写清允许的依赖和现有测试如何覆盖它。
 
@@ -212,7 +212,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 需要 `context.Context` 的函数把它作为第一个参数，不存进结构体。谁创建派生的 context，谁负责取消；谁启动 goroutine 或计时器，谁负责回收。请求结束时不留下仍在运行的 goroutine。
 - 请求、网关停止和终态写库是三种不同的 context：请求的 context 随客户端断开取消；停止时的取消见上文“两阶段停止”；终态写入用 `context.WithoutCancel` 脱离请求的取消，再加上终态写库预算，见[持久化的写入时机](persistence.md#写入时机)。
 - 每次数据库访问和上游调用都有期限。各阶段时限的含义和所有者见[转发链路的超时与期限](relay.md#超时与期限)，同一个时限只在一处设置，不在 `http.Transport` 和处理链中重复叠加。
-- 第一个结束原因只记录一次，并发写入要加锁或用 `sync.Once`。
+- 第一个结束原因只记录一次，并发写入要加锁或用 `sync.Once`。当前[阶段计时器](../../backend/internal/relay/timeout.go)只调用取消函数，终态只由请求协程写入。不得依靠停止计时器来推断已启动的回调已经退出。
 
 ### 日志
 
@@ -221,6 +221,8 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 使用标准库 `log/slog`，以 JSON 格式输出到标准输出，级别由配置决定。字段名固定，没有值的字段省略。
 - 每个网关请求在 `relay` 的收尾处写一条汇总日志，只在这一处写。字段包括 `request_id`、`endpoint`、`is_stream`、`status`、`http_status`、`outcome`、上游名称和耗时。终态写库失败或无法确认另写一条 ERROR 诊断日志，内容见持久化的写入时机。
 - 日志的内容限制见[持久化的数据保留与隐私](persistence.md#数据保留与隐私)。另外：访问 Key 明文、上游凭据和上游地址不进日志；不直接打印上游返回的或可能包含上游地址的错误对象。来自客户端的路径不原样记录：匹配到路由时记录路由模板，例如 `/v1/chat/completions`；没有匹配时只记录去掉查询串、限制长度后的路径。上游错误对象中提取的元数据同样限制长度。当前[错误体读取](relay.md#提交前的上游错误)只在汇总日志增加 `error_body_bytes`，不记录上游提供的错误字段。
+
+[任务 07](../features/request-relay/issues/07-timeouts.md)的汇总日志在能确定上下文超时来源时增加 `timeout_phase`，取值为 `stream_header`、`non_stream`、`stream_idle`、`stream_max`。拨号和 TLS 超时按传输错误类型判断，不从错误原文推断阶段。排查时同时核对 `outcome` 和上游原状态，例如上游 408 为 `http_error`。
 
 ### 配置
 
@@ -282,7 +284,7 @@ V1 增加控制台 API 时，新建与 `relay` 平级的包，在 `httpserver` �
 - 写库故障注入用的触发器、开关表和序列，以 SQL 文件放在 `acceptance/sql/`，不进迁移目录。安装、授权和复位的要求见规格的测试切入点。
 - 用例名带场景矩阵的编号，例如 `test_b9_...`，验收报告能直接对应到规格中的场景。
 
-任务 06 时的验收工程如下。后续用例按对应任务加入，`sql/` 留到任务 11 创建。
+任务 07 时的验收工程如下。后续用例按对应任务加入，`sql/` 留到任务 11 创建。
 
 ```text
 acceptance/
@@ -297,7 +299,8 @@ acceptance/
 │   ├── test_ingress.py      路由、请求校验与上传边界
 │   ├── test_stream.py       SSE、错误帧和写出失败
 │   ├── test_usage.py        流式与非流式用量、有效份数和整数边界
-│   └── test_upstream_errors.py  提交前错误、重试头、错误体与非流式响应边界
+│   ├── test_upstream_errors.py  提交前错误、重试头、错误体与非流式响应边界
+│   └── test_timeouts.py     保活、分阶段超时、专用配置与代理预算
 └── fixtures/fail.sql        G6 故意失败的迁移内容
 ```
 

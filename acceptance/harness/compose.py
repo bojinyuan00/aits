@@ -1,14 +1,17 @@
 """验收专用的 Compose 入口。只允许仓库内的两份配置和合成环境文件。"""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import time
 from http.client import HTTPConnection, HTTPException
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,9 +21,18 @@ MIGRATIONS = ROOT / "backend/internal/migrations"
 SCHEMA_VERSION = max(int(path.name.split("_")[0]) for path in MIGRATIONS.glob("*.sql"))
 
 
-def docker(*args, check=True, timeout=120):
+SCENARIOS = {
+    "d3a": {"AITS_ACCEPTANCE_URL": "https://fake-upstream:8082/v1"},
+    "d3b": {"AITS_ACCEPTANCE_URL": "http://fake-upstream:8083/v1"},
+    "d15": {"AITS_ACCEPTANCE_READ": "750ms"},
+}
+
+
+def docker(*args, check=True, timeout=120, scenario=None):
     env = {key: os.environ[key] for key in ("HOME", "PATH")}
     env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+    if scenario is not None:
+        env.update(SCENARIOS[scenario])
     try:
         result = subprocess.run(
             ["docker", *args], cwd=ROOT, env=env, capture_output=True,
@@ -39,7 +51,39 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def validate(config, project):
+def milliseconds(value):
+    match = re.fullmatch(r"([1-9][0-9]*)(ms|s|m)", value)
+    require(match, "验收时长须用正整数和 ms、s 或 m")
+    return int(match[1]) * {"ms": 1, "s": 1000, "m": 60000}[match[2]]
+
+
+def read_budget(env):
+    def ms(key):
+        return milliseconds(env["AITS_" + key])
+
+    write = ms("CLIENT_WRITE_TIMEOUT")
+    before = (ms("REQUEST_BODY_READ_TIMEOUT") + 2 * ms("DB_OP_TIMEOUT")
+              + max(ms("STREAM_HEADER_TIMEOUT"), ms("NON_STREAM_TIMEOUT"))
+              + ms("ERROR_BODY_READ_TIMEOUT"))
+    return max(before, ms("STREAM_IDLE_TIMEOUT"), ms("FINAL_WRITE_BUDGET")) + write + 5000
+
+
+def validate_timeouts(env, read, scenario):
+    header = milliseconds(env["AITS_STREAM_HEADER_TIMEOUT"])
+    idle = milliseconds(env["AITS_STREAM_IDLE_TIMEOUT"])
+    limit = milliseconds(env["AITS_STREAM_MAX_DURATION"])
+    tls = milliseconds(env["AITS_UPSTREAM_TLS_HANDSHAKE_TIMEOUT"])
+    require(tls < min(header, milliseconds(env["AITS_NON_STREAM_TIMEOUT"])), "TLS 握手时限不符")
+    proxy = milliseconds(read)
+    if scenario == "d15":
+        require(proxy == 750 and proxy < header, "D15 读超时不符")
+    else:
+        require(proxy >= read_budget(env), "Nginx 读超时预算不足")
+        require(3000 < idle and 1000 < min(idle, proxy) and proxy < 17000 < limit - 5000,
+                "A3 停顿或 A4 保活不符合验收预算")
+
+
+def validate(config, project, scenario=None):
     services = config["services"]
     require(config["name"] == project and set(services) == {*PORTS, "postgres", "migrate"},
             "验收项目或服务不符")
@@ -47,9 +91,13 @@ def validate(config, project):
     require(set(networks) == {"default"} and not networks["default"].get("external")
             and networks["default"]["name"] == f"{project}_default", "验收网络不符")
     env = services["gateway"]["environment"]
-    require(env["AITS_UPSTREAM_PRIMARY_BASE_URL"] == "http://fake-upstream:8081/v1"
+    require(scenario is None or scenario in SCENARIOS, "未知验收场景")
+    expected = SCENARIOS.get(scenario, {}).get("AITS_ACCEPTANCE_URL", "http://fake-upstream:8081/v1")
+    url = env["AITS_UPSTREAM_PRIMARY_BASE_URL"]
+    require(urlsplit(url).hostname == "fake-upstream" and url == expected
             and env["AITS_UPSTREAM_PRIMARY_API_KEY"] == "synthetic-only",
             "假上游配置不符")
+    validate_timeouts(env, services["nginx"]["environment"]["AITS_NGINX_PROXY_READ_TIMEOUT"], scenario)
     for service in ("gateway", "migrate"):
         require(services[service]["image"] == f"{project}-gateway:local"
                 and services[service]["environment"]["AITS_DB_PASSWORD"] == "acceptance-db-only",
@@ -75,7 +123,9 @@ def validate(config, project):
 
 
 class Compose:
-    def __init__(self, *, g6=False):
+    def __init__(self, *, g6=False, scenario=None):
+        require(scenario is None or (not g6 and scenario in SCENARIOS), "不允许的验收组合")
+        self.scenario = scenario
         self.g6 = g6
         self.project = PROJECT + (f"-g6-{uuid4().hex}" if g6 else "")
         self.volume = self.project + "_pgdata"
@@ -85,7 +135,7 @@ class Compose:
             "compose", "--project-directory", ROOT, "--project-name", self.project,
             "--env-file", ROOT / "compose.acceptance.env",
             "-f", ROOT / "compose.yaml", "-f", ROOT / "compose.acceptance.yaml",
-            *args, **options,
+            *args, scenario=self.scenario, **options,
         )
 
     def _owned_volume(self):
@@ -98,7 +148,7 @@ class Compose:
 
     def preflight(self):
         try:
-            validate(json.loads(self._run("config", "--format", "json").stdout), self.project)
+            validate(json.loads(self._run("config", "--format", "json").stdout), self.project, self.scenario)
         except (KeyError, TypeError, ValueError, IndexError):
             raise RuntimeError("无法核实验收配置") from None
         exists = self._owned_volume()
@@ -140,6 +190,16 @@ class Compose:
             self._run("build", "gateway", "fake-upstream", timeout=900)
         self._run("up", "-d", "--no-build")
         self.wait_ready()
+
+    @contextmanager
+    def special(self, scenario):
+        require(not self.g6 and self.scenario is None and scenario in SCENARIOS, "只能从普通验收环境切换")
+        other = Compose(scenario=scenario)
+        try:
+            other.up(build=False)
+            yield other
+        finally:
+            self.up(build=False)
 
     def restart(self):
         self.preflight()

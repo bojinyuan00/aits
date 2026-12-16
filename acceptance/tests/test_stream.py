@@ -104,7 +104,7 @@ def test_a2_d11_d13_raw(stack, key, scenario):
         elapsed = time.monotonic() - start
         verify(stack, key, run, response.headers["x-request-id"])
     if scenario == "d11":
-        assert elapsed < 6 and control("/runs/" + run)["cancelled"]
+        assert elapsed < 4 and control("/runs/" + run)["cancelled"]
     if scenario == "d13":
         assert body.startswith(b": keepalive\n\n")
         body = body.removeprefix(b": keepalive\n\n")

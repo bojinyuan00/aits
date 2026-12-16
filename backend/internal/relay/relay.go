@@ -38,6 +38,7 @@ type exchange struct {
 	writeStage, writeFailure string
 	errorBodyBytes           int64
 	retryAfter               string
+	timeoutPhase             timeoutPhase
 }
 
 func (h *Handler) Handle(w http.ResponseWriter, r *http.Request, routeError apierror.Code) {

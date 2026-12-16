@@ -15,8 +15,8 @@ const errorBodyLimit = 64 << 10
 
 func (x *exchange) httpError(resp *http.Response, body *responseBody, cancel context.CancelCauseFunc) {
 	// 请求上下文已交给 Transport，取消它才能打断正在阻塞的 Read。
-	timer := time.AfterFunc(x.h.cfg.ErrorBodyReadTimeout, func() { cancel(context.DeadlineExceeded) })
-	defer timer.Stop()
+	timer := startTimer(x.h.cfg.ErrorBodyReadTimeout, cancel, context.DeadlineExceeded)
+	defer timer.stop()
 	code := apierror.Upstream
 	switch resp.StatusCode {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:

@@ -28,7 +28,7 @@ func New(base, credential string, dial, tls time.Duration) *Client {
 
 func (c *Client) Close() { c.client.CloseIdleConnections() }
 
-func (c *Client) Send(ctx context.Context, body []byte, stream bool) (*http.Response, error) {
+func (c *Client) Request(ctx context.Context, body []byte, stream bool) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -44,5 +44,9 @@ func (c *Client) Send(ctx context.Context, body []byte, stream bool) (*http.Resp
 	} else {
 		req.Header.Set("Accept", "application/json")
 	}
-	return c.client.Do(req)
+	return req, nil
+}
+
+func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return c.client.Do(req.WithContext(ctx))
 }

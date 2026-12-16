@@ -58,7 +58,7 @@ V1 起，用户打开网页，再用登录会话查询用量
 | [12 重启和停止](../features/request-relay/issues/12-restart-and-shutdown.md) | `app`、`relay`、`store`、根目录 Compose | `app` 管进程，单个请求继续用 04 的收尾流程 |
 | [13 真实联调](../features/request-relay/issues/13-real-upstream-trial.md) | 任务内的实施与验证记录 | 获准后人工执行，真实凭据和调用不进入自动验收 |
 
-### 01–06 已有的验收入口
+### 01–07 已有的验收入口
 
 | 要核对的行为 | 用例 | 相关实现 |
 | --- | --- | --- |
@@ -68,6 +68,7 @@ V1 起，用户打开网页，再用登录会话查询用量
 | A2、A3、D11、D13 和真实连接写出 | [test_stream.py](../../acceptance/tests/test_stream.py) | [流式处理](../../backend/internal/relay/stream.go)、[统一收尾](../../backend/internal/relay/finish.go)、[分帧单测](../../backend/internal/sse/decoder_test.go) |
 | A5、A6、A8–A13 的用量输入与查验 | [test_usage.py](../../acceptance/tests/test_usage.py) | [用量提取、写库与查验路径](#已有的用量处理路径) |
 | C1–C9 上游错误与非流式响应检查 | [test_upstream_errors.py](../../acceptance/tests/test_upstream_errors.py) | [错误映射和受限读取](../../backend/internal/relay/httperror.go)、[错误体](../../backend/internal/apierror/error.go)、[编码检查与解压](../../backend/internal/relay/responsebody.go)、[非流式检查](../../backend/internal/relay/nonstream.go)、[假上游](../../backend/internal/fakeupstream/httperror.go) |
+| A4、D1–D5、D14–D16 和超时配置 | [test_timeouts.py](../../acceptance/tests/test_timeouts.py) | [阶段计时](../../backend/internal/relay/timeout.go)、[出站客户端](../../backend/internal/upstream/client.go)、[假上游超时场景](../../backend/internal/fakeupstream/timeout.go)、[配置切换](../../acceptance/harness/compose.py) |
 
 ### 已有的用量处理路径
 

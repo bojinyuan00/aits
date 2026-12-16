@@ -58,7 +58,7 @@ def check_ready(stack):
 def test_services(stack):
     check_ready(stack)
     settings = stack.execute("nginx", "nginx", "-T").stdout
-    assert "proxy_read_timeout 30s;" in settings
+    assert "proxy_read_timeout 16s;" in settings
     assert "client_max_body_size 10m;" in settings
     assert "client_body_timeout 4s;" in settings
     assert "set $upload_idle_ms 2000;" in settings

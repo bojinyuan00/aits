@@ -16,38 +16,42 @@ import (
 
 func (x *exchange) forward(parent context.Context, body []byte) {
 	stream := *x.req.Stream
-	limit := x.h.cfg.NonStreamTimeout
+	req, err := x.h.client.Request(parent, body, stream)
+	if err != nil {
+		x.end(store.Failed, store.InternalError, string(apierror.Internal))
+		return
+	}
+	limit, phase := x.h.cfg.NonStreamTimeout, nonStreamLimit
 	expected := "application/json"
 	if stream {
-		limit = x.h.cfg.StreamMaxDuration
+		limit, phase = x.h.cfg.StreamMaxDuration, streamLimit
 		expected = "text/event-stream"
 	}
-	bounded, stop := context.WithTimeout(parent, limit)
+	bounded, stop := context.WithTimeoutCause(parent, limit, phase)
 	defer stop()
 	ctx, cancel := context.WithCancelCause(bounded)
-	var header *time.Timer
-	if stream {
-		header = time.AfterFunc(x.h.cfg.StreamHeaderTimeout, func() { cancel(context.DeadlineExceeded) })
-		defer header.Stop()
-	}
-	resp, err := x.h.client.Send(ctx, body, stream)
-	// 提前返回时先取消，避免 Go 1.27 为复用连接而在 Close 后继续排空。
-	// 正常 EOF 时 Transport 已处理连接复用，取消不会关闭已归还的连接。
+	// 提前返回时先取消再关体，正常 EOF 时 Transport 已处理连接复用。
+	var resp *http.Response
 	defer func() {
 		cancel(nil)
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
 	}()
-	if header != nil && !header.Stop() {
-		<-ctx.Done()
+	var header *phaseTimer
+	if stream {
+		header = startTimer(x.h.cfg.StreamHeaderTimeout, cancel, headerTimeout)
+		defer header.stop()
+	}
+	resp, err = x.h.client.Do(ctx, req)
+	if header != nil {
+		header.stop()
 	}
 	if err != nil {
 		x.transportError(ctx, err)
 		return
 	}
-	if ctx.Err() != nil {
-		x.transportError(ctx, ctx.Err())
+	if x.cancelled(ctx) {
 		return
 	}
 	now := time.Now().UTC()
@@ -70,16 +74,19 @@ func (x *exchange) forward(parent context.Context, body []byte) {
 		return
 	}
 	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if x.cancelled(ctx) {
+		return
+	}
 	if resp.StatusCode != http.StatusOK || len(resp.Header.Values("Content-Type")) != 1 ||
 		err != nil || media != expected || response == nil {
 		x.end(store.Failed, store.InvalidResponse, string(apierror.Upstream))
 		return
 	}
 	if stream {
-		x.stream(ctx, cancel, response)
+		x.stream(ctx, parent, cancel, response)
 		return
 	}
-	x.nonstream(ctx, response)
+	x.nonstream(ctx, parent, response, stop)
 }
 
 func (x *exchange) setUsage(u usage.Usage, count int) {
@@ -93,10 +100,8 @@ func (x *exchange) setUsage(u usage.Usage, count int) {
 func (x *exchange) transportError(ctx context.Context, err error) {
 	var e net.Error
 	switch {
-	case errors.Is(context.Cause(ctx), context.DeadlineExceeded):
-		x.end(store.Failed, store.Timeout, string(apierror.Timeout))
-	case ctx.Err() != nil:
-		x.end(store.Cancelled, store.Cancelled, store.ClientCancelled)
+	case x.cancelled(ctx):
+		return
 	case errors.As(err, &e) && e.Timeout():
 		x.end(store.Failed, store.Timeout, string(apierror.Timeout))
 	case x.streaming:

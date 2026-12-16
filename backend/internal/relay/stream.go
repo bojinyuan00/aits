@@ -11,25 +11,27 @@ import (
 	"github.com/bojinyuan00/aits/backend/internal/store"
 )
 
-func (x *exchange) stream(ctx context.Context, cancel context.CancelCauseFunc, body io.Reader) {
+func (x *exchange) stream(ctx, parent context.Context, cancel context.CancelCauseFunc, body io.Reader) {
 	x.streaming = true
-	if !x.send(http.StatusOK, nil) {
+	if !x.send(ctx, http.StatusOK, nil) {
 		return
 	}
 	timeout := x.h.cfg.StreamIdleTimeout
-	idle := time.AfterFunc(timeout, func() { cancel(context.DeadlineExceeded) })
-	defer idle.Stop()
+	idle := startTimer(timeout, cancel, idleTimeout)
+	defer idle.stop()
 	decoder := sse.New(1<<20, 1<<20)
 	buf := make([]byte, 32<<10)
-	for {
+	for !x.cancelled(ctx) {
 		n, err := body.Read(buf)
 		for p := buf[:n]; len(p) > 0; {
-			if ctx.Err() != nil {
-				x.transportError(ctx, ctx.Err())
+			if x.cancelled(ctx) {
 				return
 			}
 			frame, rest := decoder.Next(p)
 			p = rest
+			if x.cancelled(ctx) {
+				return
+			}
 			switch decoder.Reason() {
 			case sse.Invalid:
 				x.end(store.Failed, store.InvalidResponse, string(apierror.Upstream))
@@ -40,7 +42,7 @@ func (x *exchange) stream(ctx context.Context, cancel context.CancelCauseFunc, b
 			case sse.Done:
 				x.result.Outcome = store.Completed
 				cancel(nil)
-				if x.send(0, frame) {
+				if x.send(parent, 0, frame) {
 					x.end(store.Succeeded, store.Completed, "")
 				}
 				return
@@ -55,16 +57,14 @@ func (x *exchange) stream(ctx context.Context, cancel context.CancelCauseFunc, b
 			if u, count := decoder.Usage(); count > x.result.Count {
 				x.setUsage(u, count)
 			}
-			if !x.send(0, frame) {
+			if !x.send(ctx, 0, frame) {
 				return
 			}
 			// 只在完整帧成功 Flush 后重置。已触发的旧计时器不能复用。
-			if !idle.Stop() {
-				<-ctx.Done()
-				x.transportError(ctx, ctx.Err())
+			if !idle.refresh(timeout) {
+				x.cancelled(ctx)
 				return
 			}
-			idle.Reset(timeout)
 		}
 		if err != nil {
 			decoder.End()

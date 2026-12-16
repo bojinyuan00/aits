@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 type observation struct {
 	GzipAccepted bool            `json:"gzip_accepted"`
+	Writes       int             `json:"writes,omitempty"`
 	WireBytes    int             `json:"wire_bytes,omitempty"`
 	IncludeUsage bool            `json:"include_usage"`
 	StreamAccept bool            `json:"stream_accept"`
@@ -69,6 +71,23 @@ func (s *records) respond(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if strings.HasPrefix(command.Scenario, "c") {
 		s.httpCase(w, r, command.RunID, command.Scenario)
+		return
+	}
+	// 临近非流式总期限才给出错误状态，让剩余时间短于错误体读取预算。
+	if !input.Stream && command.Scenario == "d2_late" {
+		if pause(r, 2800*time.Millisecond) {
+			w.WriteHeader(http.StatusInternalServerError)
+			if _, err := w.Write([]byte("{")); err == nil && http.NewResponseController(w).Flush() == nil {
+				s.silent(r, command.RunID)
+			}
+		}
+		return
+	}
+	if !input.Stream && command.Scenario == "d2" {
+		if pause(r, 600*time.Millisecond) {
+			w.Header().Set("Content-Type", "application/json")
+			s.repeat(w, r, command.RunID, " ", 100*time.Millisecond)
+		}
 		return
 	}
 	if input.Stream {
